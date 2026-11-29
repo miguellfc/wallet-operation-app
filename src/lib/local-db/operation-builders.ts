@@ -1,10 +1,11 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type { CategoryType } from '@/features/categories/categories-api';
-import type { OperationType } from '@/features/operations/operations-api';
+import type { FeeType, OperationType } from '@/features/operations/operations-api';
 import { ApiError } from '@/lib/api';
 
-import { findCategory } from './categories';
+import { findCategory, findOrCreateFeeCategory } from './categories';
+import { TRANSFER_FEE_DESCRIPTION } from './defaults';
 import { convert } from './exchange-rates';
 import { assertAmountDecimals, decimalsOf, roundHalfUp } from './money';
 import { walletBalance, type NewOperation, type WalletSnapshot } from './operations';
@@ -62,9 +63,64 @@ export async function buildCategory(db: SQLiteDatabase, type: CategoryType, id: 
   return { id: category._id, name: category.name, color: category.color, icon: category.icon };
 }
 
-export async function assertSufficientBalance(db: SQLiteDatabase, operation: NewOperation, excludeId?: string) {
+/** The source wallet must cover the amount plus the fee; `excludeIds` leaves out the operations being edited. */
+export async function assertSufficientBalance(
+  db: SQLiteDatabase,
+  operation: NewOperation,
+  excludeIds: string[] = [],
+  fee = 0,
+) {
   if (!operation.from) return;
   const { wallet, amount } = operation.from;
-  const balance = await walletBalance(db, wallet, excludeId);
-  if (roundHalfUp(balance - amount, decimalsOf(wallet.currency)) < 0) throw new ApiError(400, 'INSUFFICIENT_BALANCE');
+  const decimals = decimalsOf(wallet.currency);
+  const balance = await walletBalance(db, wallet, excludeIds);
+  if (roundHalfUp(balance - roundHalfUp(amount + fee, decimals), decimals) < 0) {
+    throw new ApiError(400, 'INSUFFICIENT_BALANCE');
+  }
+}
+
+export type FeeInput = { type: FeeType; value: number };
+
+/** A transfer fee ready to save: its config, its amount and the expense that charges it (null when 0). */
+export type PreparedFee = { config: FeeInput; amount: number; operation: NewOperation | null };
+
+export function assertFeeAllowed(type: OperationType, fee: FeeInput | null | undefined) {
+  if (fee && type !== 'TRANSFER') throw new ApiError(400, 'FEE_ONLY_FOR_TRANSFERS');
+}
+
+/** The fee in the source wallet currency: fixed, or a percentage of the amount rounded to its decimals. */
+function feeAmount({ type, value }: FeeInput, amount: number, currency: WalletSnapshot['currency']) {
+  if (!(value > 0)) throw new ApiError(400, 'FEE_VALUE_INVALID');
+  if (type === 'FIXED') {
+    assertAmountDecimals(value, currency);
+    return value;
+  }
+  if (value > 100) throw new ApiError(400, 'FEE_PERCENT_INVALID');
+  return roundHalfUp((amount * value) / 100, decimalsOf(currency));
+}
+
+/**
+ * The fee of a transfer and the expense that charges it, from the source wallet, in the system "Comisión" category
+ * and on the transfer's date. A percentage that rounds to 0 keeps the fee but charges nothing.
+ */
+export async function buildFee(
+  db: SQLiteDatabase,
+  transfer: NewOperation,
+  input: FeeInput,
+  profile: LocalProfile,
+): Promise<PreparedFee> {
+  const source = transfer.from!;
+  const config = { type: input.type, value: input.value };
+  const amount = feeAmount(input, source.amount, source.wallet.currency);
+  if (amount <= 0) return { config, amount: 0, operation: null };
+
+  const category = await findOrCreateFeeCategory(db);
+  const operation: NewOperation = {
+    type: 'EXPENSE',
+    date: transfer.date,
+    description: TRANSFER_FEE_DESCRIPTION,
+    ...(await buildAmount(db, amount, 'EXPENSE', { from: source.wallet }, profile)),
+    category: { id: category._id, name: category.name, color: category.color, icon: category.icon },
+  };
+  return { config, amount, operation };
 }

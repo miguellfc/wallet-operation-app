@@ -28,7 +28,7 @@ import {
   type FormOperationType,
   type FormWallet,
 } from '@/features/operations/operation-form-api';
-import { loadOperation, type Operation } from '@/features/operations/operations-api';
+import { loadOperation, type FeeType, type Operation } from '@/features/operations/operations-api';
 import {
   createRecurrence,
   recurrenceShortLabel,
@@ -49,6 +49,13 @@ const TYPES: { value: FormOperationType; label: string }[] = [
   { value: 'EXPENSE', label: 'Gastos' },
   { value: 'TRANSFER', label: 'Transferencias' },
 ];
+
+const FEE_TYPES: { value: FeeType; label: string }[] = [
+  { value: 'PERCENT', label: 'Porcentaje' },
+  { value: 'FIXED', label: 'Fija' },
+];
+
+const PERCENT_DECIMALS = 2;
 
 const GLOWS = [
   { left: '32%', top: '11%' },
@@ -78,11 +85,20 @@ const fromUtcWallTime = (iso: string) => {
   return new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes());
 };
 
+/** The fee in the source wallet currency: fixed, or a percentage of the amount rounded to its decimals. */
+const feeCharge = (type: FeeType, value: number, amount: number, decimals: number) =>
+  type === 'FIXED' ? value : roundTo((amount * value) / 100, decimals);
+
 function balanceWithout(wallet: FormWallet, operation?: Operation | null) {
   if (!operation) return wallet.balance;
   const added = operation.wallets.to?.id === wallet.id ? (operation.amount.to?.amount ?? 0) : 0;
-  const spent = operation.wallets.from?.id === wallet.id ? (operation.amount.from?.amount ?? 0) : 0;
-  return roundTo(wallet.balance - added + spent, wallet.decimals);
+  const source = operation.wallets.from?.id === wallet.id ? operation.amount.from : undefined;
+  // The fee expense also leaves the source wallet, so editing gives it back too.
+  const fee =
+    source && operation.fee?.operation
+      ? feeCharge(operation.fee.type, operation.fee.value, source.amount, wallet.decimals)
+      : 0;
+  return roundTo(wallet.balance - added + (source?.amount ?? 0) + fee, wallet.decimals);
 }
 
 const walletLabel = (wallet?: FormWallet) => wallet && `${wallet.name} · ${walletBalance(wallet)}`;
@@ -93,12 +109,22 @@ const walletOption = (wallet: FormWallet): SheetOption => ({
   detail: walletBalance(wallet),
 });
 
-function saveErrorMessage(error: unknown) {
+function saveErrorMessage(error: unknown, withFee: boolean) {
   if (!(error instanceof ApiError)) return 'No se pudo conectar con el servidor. Revisa tu conexión y vuelve a intentarlo.';
   if (error.reference === 'AMOUNT_DECIMALS_EXCEEDED')
-    return 'El importe tiene más decimales de los que admite la moneda de la billetera.';
+    return withFee
+      ? 'El importe o la comisión tiene más decimales de los que admite la moneda de la billetera.'
+      : 'El importe tiene más decimales de los que admite la moneda de la billetera.';
   if (error.reference === 'TRANSFER_SAME_WALLET') return 'Elige dos billeteras distintas.';
-  if (error.reference === 'INSUFFICIENT_BALANCE') return 'La billetera no tiene saldo suficiente para esta operación.';
+  if (error.reference === 'INSUFFICIENT_BALANCE')
+    return withFee
+      ? 'La billetera no tiene saldo suficiente para la transferencia y su comisión.'
+      : 'La billetera no tiene saldo suficiente para esta operación.';
+  if (error.reference === 'FEE_ONLY_FOR_TRANSFERS') return 'Solo las transferencias pueden tener comisión.';
+  if (error.reference === 'FEE_PERCENT_INVALID') return 'La comisión en porcentaje no puede superar el 100 %.';
+  if (error.reference === 'FEE_VALUE_INVALID') return 'La comisión debe ser mayor que 0.';
+  if (error.reference === 'TRANSFER_FEE_LOCKED')
+    return 'Es la comisión de una transferencia: edítala desde la transferencia.';
   if (error.status === 404) return 'La billetera o la categoría ya no existe. Elige otra.';
   return 'No se pudo guardar la operación. Vuelve a intentarlo.';
 }
@@ -177,6 +203,9 @@ export default function AddOperationScreen() {
   const categoryColor = useCategoryColor();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [feeOn, setFeeOn] = useState(false);
+  const [feeType, setFeeType] = useState<FeeType>('PERCENT');
+  const [feeValue, setFeeValue] = useState('');
   const [recurrence, setRecurrence] = useState<RecurrenceDraft | null>(null);
   const [recurrenceOpen, setRecurrenceOpen] = useState(false);
   const [pending, setPending] = useState<{ operationId: string; day: string } | null>(null);
@@ -194,6 +223,9 @@ export default function AddOperationScreen() {
       setCategory(editing.category?.id);
       setWallet(editing.type === 'INCOME' ? editing.wallets.to?.id : editing.wallets.from?.id);
       setTarget(editing.type === 'TRANSFER' ? editing.wallets.to?.id : undefined);
+      setFeeOn(!!editing.fee);
+      setFeeType(editing.fee?.type ?? 'PERCENT');
+      setFeeValue(editing.fee ? String(editing.fee.value) : '');
       setRecurrence(null);
       setPending(null);
       setError(null);
@@ -205,6 +237,9 @@ export default function AddOperationScreen() {
       setCategory(undefined);
       setWallet(undefined);
       setTarget(undefined);
+      setFeeOn(false);
+      setFeeType('PERCENT');
+      setFeeValue('');
       setRecurrence(null);
       setPending(null);
       setError(null);
@@ -225,11 +260,17 @@ export default function AddOperationScreen() {
   const parsedAmount = Number(amount);
   const validAmount = amount !== '' && Number.isFinite(parsedAmount) && parsedAmount > 0;
   const sameWallet = transfer && !!wallet && wallet === target;
+  const feeActive = transfer && feeOn;
+  const parsedFee = Number(feeValue);
+  const feeTooHigh = feeType === 'PERCENT' && parsedFee > 100;
+  const validFee = feeValue !== '' && Number.isFinite(parsedFee) && parsedFee > 0 && !feeTooHigh;
+  const fee =
+    feeActive && validFee && validAmount && selectedWallet
+      ? feeCharge(feeType, parsedFee, parsedAmount, selectedWallet.decimals)
+      : 0;
+  const charged = selectedWallet ? roundTo(parsedAmount + fee, selectedWallet.decimals) : parsedAmount;
   const insufficient =
-    type !== 'INCOME' &&
-    validAmount &&
-    !!selectedWallet &&
-    roundTo(parsedAmount - available, selectedWallet.decimals) > 0;
+    type !== 'INCOME' && validAmount && !!selectedWallet && roundTo(charged - available, selectedWallet.decimals) > 0;
   const destination = useDestination(
     transfer && validAmount ? parsedAmount : null,
     selectedWallet,
@@ -240,14 +281,22 @@ export default function AddOperationScreen() {
     !!selectedWallet &&
     !insufficient &&
     !destination?.rateMissing &&
+    (!feeActive || validFee) &&
     (transfer ? !!selectedTarget && !sameWallet : debtLocked || !!selectedCategory);
   const warning = sameWallet
     ? 'Elige dos billeteras distintas.'
-    : insufficient && selectedWallet
-      ? `No hay saldo suficiente en ${selectedWallet.name}: tiene ${formatAmount(available, selectedWallet.currencyCode)}.`
-      : destination?.rateMissing && selectedWallet && selectedTarget
-        ? `Falta una tasa de cambio para convertir de ${selectedWallet.currencyCode} a ${selectedTarget.currencyCode}.`
-        : null;
+    : feeActive && feeTooHigh
+      ? 'La comisión en porcentaje no puede superar el 100 %.'
+      : insufficient && selectedWallet
+        ? `No hay saldo suficiente en ${selectedWallet.name}: tiene ${formatAmount(available, selectedWallet.currencyCode)}.`
+        : destination?.rateMissing && selectedWallet && selectedTarget
+          ? `Falta una tasa de cambio para convertir de ${selectedWallet.currencyCode} a ${selectedTarget.currencyCode}.`
+          : null;
+  const feeHint =
+    feeActive && validFee && validAmount && selectedWallet
+      ? `Comisión: ${formatAmount(fee, selectedWallet.currencyCode)} · Sale de ${selectedWallet.name}: ${formatAmount(charged, selectedWallet.currencyCode)}`
+      : null;
+  const feeInput = feeActive && validFee ? { type: feeType, value: parsedFee } : undefined;
 
   const changeType = (next: FormOperationType) => {
     if (debtLocked) return;
@@ -262,6 +311,9 @@ export default function AddOperationScreen() {
     setDescription('');
     setCategory(undefined);
     setTarget(undefined);
+    setFeeOn(false);
+    setFeeType('PERCENT');
+    setFeeValue('');
     setRecurrence(null);
     setPending(null);
     setError(null);
@@ -313,6 +365,8 @@ export default function AddOperationScreen() {
           description: description.trim(),
           from: type === 'INCOME' ? undefined : wallet,
           to: type === 'INCOME' ? wallet : transfer ? target : undefined,
+          // Turning the fee off sends `fee: null`, which removes it and its expense; leaving a transfer drops it.
+          ...(transfer ? { fee: feeInput ?? (editing.fee ? null : undefined) } : {}),
         });
         router.dismissTo({ pathname: '/operation-detail', params: { id: editing._id, at: String(Date.now()) } } as Href);
         return;
@@ -325,13 +379,14 @@ export default function AddOperationScreen() {
         category: transfer ? undefined : category,
         from: type === 'INCOME' ? undefined : wallet,
         to: type === 'INCOME' ? wallet : transfer ? target : undefined,
+        fee: feeInput,
       });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => null);
       const day = dayParam(date);
       if (recurrence && !transfer && !(await schedule(created._id, day, recurrence))) return;
       finish(day);
     } catch (reason) {
-      setError(saveErrorMessage(reason));
+      setError(saveErrorMessage(reason, feeActive));
     } finally {
       setSaving(false);
     }
@@ -352,6 +407,7 @@ export default function AddOperationScreen() {
       setWallet(value);
       const next = wallets.find(item => item.id === value);
       if (next && validAmount) setAmount(String(roundTo(parsedAmount, next.decimals)));
+      if (next && feeType === 'FIXED' && validFee) setFeeValue(String(roundTo(parsedFee, next.decimals)));
     }
   };
 
@@ -426,6 +482,51 @@ export default function AddOperationScreen() {
                   setError(null);
                 }}
               />
+              {transfer &&
+                (feeOn ? (
+                  <View style={styles.fee}>
+                    <SegmentedControl
+                      options={FEE_TYPES}
+                      value={feeType}
+                      onChange={next => {
+                        setFeeType(next);
+                        setFeeValue('');
+                        setError(null);
+                      }}
+                      activeColor={colors.brand}
+                      compact
+                    />
+                    <AmountField
+                      label="Comisión"
+                      value={feeValue}
+                      currencyCode={feeType === 'PERCENT' ? '%' : selectedWallet?.currencyCode}
+                      decimals={feeType === 'PERCENT' ? PERCENT_DECIMALS : selectedWallet?.decimals}
+                      onChange={value => {
+                        setFeeValue(value);
+                        setError(null);
+                      }}
+                    />
+                    {feeHint && <Text style={styles.feeHint}>{feeHint}</Text>}
+                    <Pressable
+                      accessibilityRole="button"
+                      hitSlop={8}
+                      onPress={() => {
+                        setFeeOn(false);
+                        setError(null);
+                      }}
+                      style={({ pressed }) => [styles.skip, pressed && styles.pressed]}>
+                      <Text style={styles.skipLabel}>Quitar comisión</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityHint="Añade una comisión que paga la billetera de origen"
+                    onPress={() => setFeeOn(true)}
+                    style={({ pressed }) => [styles.recurrent, styles.recurrentOff, pressed && styles.pressed]}>
+                    <Text style={[styles.recurrentLabel, styles.recurrentLabelOff]}>Añadir comisión</Text>
+                  </Pressable>
+                ))}
               <TextField
                 label="Descripción"
                 value={description}
@@ -535,6 +636,8 @@ const styles = themedStyles(() => ({
   recurrentIcon: { width: 17, height: 14 },
   recurrentLabel: { ...typography.labelOverline, textTransform: 'none', color: textOn(colors.brand), flexShrink: 1 },
   recurrentLabelOff: { color: colors.brand },
+  fee: { gap: 12 },
+  feeHint: { ...typography.bodyMedium, color: colors.textSecondary, textAlign: 'center' },
   pressed: { opacity: 0.85 },
   error: { ...typography.bodyMedium, color: colors.error, textAlign: 'center' },
   action: { marginTop: 12, gap: spacing.md },

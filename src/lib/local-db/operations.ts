@@ -1,7 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type { Currency } from '@/features/currencies/currency-api';
-import type { Operation, OperationType } from '@/features/operations/operations-api';
+import type { FeeType, Operation, OperationFee, OperationType } from '@/features/operations/operations-api';
 
 import { newId } from './ids';
 import { decimalsOf, roundHalfUp } from './money';
@@ -20,6 +20,8 @@ export type NewOperation = {
   category?: CategorySnapshot;
   debt?: { id: string; action: 'OPENING' | 'PAYMENT' | 'INCREASE'; amount: number };
   adjustment?: boolean;
+  fee?: OperationFee;
+  feeOf?: string;
 };
 
 type OperationRow = {
@@ -46,16 +48,25 @@ type OperationRow = {
   debt_id: string | null;
   debt_action: 'OPENING' | 'PAYMENT' | 'INCREASE' | null;
   debt_amount: number | null;
+  fee_type: FeeType | null;
+  fee_value: number | null;
+  fee_operation_id: string | null;
+  fee_of: string | null;
 };
 
 export const OPERATION_COLUMNS = `id, type, date, description,
   wallet_from_id, wallet_from_name, wallet_from_currency_code, amount_from_currency, amount_from_amount,
   wallet_to_id, wallet_to_name, wallet_to_currency_code, amount_to_currency, amount_to_amount,
   amount_user_currency, amount_user_amount, category_id, category_name, category_color, category_icon,
-  debt_id, debt_action, debt_amount`;
+  debt_id, debt_action, debt_amount, fee_type, fee_value, fee_operation_id, fee_of`;
 
 const side = (id: string | null, name: string | null, code: string | null) =>
   id ? { id, name: name ?? '', ...(code ? { currency: { code } } : {}) } : undefined;
+
+const toFee = (type: string | null, value: number | null, operation: string | null): OperationFee | undefined =>
+  type !== null && value !== null
+    ? { type: type as FeeType, value, ...(operation ? { operation } : {}) }
+    : undefined;
 
 const sideAmount = (currency: string | null, amount: number | null) =>
   currency !== null && amount !== null ? { currency, amount } : undefined;
@@ -88,6 +99,10 @@ export function toOperation(row: OperationRow): Operation {
     ...(row.debt_id && row.debt_action && row.debt_amount !== null
       ? { debt: { id: row.debt_id, action: row.debt_action, amount: row.debt_amount } }
       : {}),
+    ...(row.fee_type !== null && row.fee_value !== null
+      ? { fee: toFee(row.fee_type, row.fee_value, row.fee_operation_id) }
+      : {}),
+    ...(row.fee_of ? { feeOf: row.fee_of } : {}),
   };
 }
 
@@ -140,6 +155,10 @@ const WRITE_COLUMNS = [
   'debt_action',
   'debt_amount',
   'adjustment',
+  'fee_type',
+  'fee_value',
+  'fee_operation_id',
+  'fee_of',
 ];
 
 const writeValues = (operation: NewOperation) => [
@@ -160,6 +179,10 @@ const writeValues = (operation: NewOperation) => [
   operation.debt?.action ?? null,
   operation.debt?.amount ?? null,
   operation.adjustment ? 1 : 0,
+  operation.fee?.type ?? null,
+  operation.fee?.value ?? null,
+  operation.fee?.operation ?? null,
+  operation.feeOf ?? null,
 ];
 
 export async function insertOperation(db: SQLiteDatabase, operation: NewOperation) {
@@ -242,6 +265,8 @@ export async function readOperationDraft(db: SQLiteDatabase, id: string) {
         }
       : undefined,
     adjustment: row.adjustment === 1,
+    fee: toFee(text(row, 'fee_type') ?? null, num(row, 'fee_value') ?? null, text(row, 'fee_operation_id') ?? null),
+    feeOf: text(row, 'fee_of'),
   };
   return draft;
 }
@@ -325,13 +350,14 @@ export async function hasActiveWalletOperations(db: SQLiteDatabase, walletId: st
 export async function walletBalance(
   db: SQLiteDatabase,
   wallet: { id: string; currency: Currency },
-  excludeId?: string,
+  excludeIds: string[] = [],
 ) {
+  const excluded = excludeIds.length ? ` AND id NOT IN (${excludeIds.map(() => '?').join(', ')})` : '';
   const row = await db.getFirstAsync<{ balance: number | null }>(
     `SELECT SUM(CASE WHEN wallet_to_id = ?1 THEN amount_to_amount ELSE 0 END)
           - SUM(CASE WHEN wallet_from_id = ?1 THEN amount_from_amount ELSE 0 END) AS balance
-     FROM operations WHERE deleted = 0 AND (wallet_to_id = ?1 OR wallet_from_id = ?1) AND id <> ?2`,
-    [wallet.id, excludeId ?? ''],
+     FROM operations WHERE deleted = 0 AND (wallet_to_id = ?1 OR wallet_from_id = ?1)${excluded}`,
+    [wallet.id, ...excludeIds],
   );
   return roundHalfUp(row?.balance ?? 0, decimalsOf(wallet.currency));
 }
