@@ -17,7 +17,7 @@ import { Skeleton, SkeletonDetails, SkeletonSummary } from '@/components/ui/skel
 import { categoryIconName } from '@/features/categories/categories-api';
 import { deleteOperation, loadOperation, type Operation } from '@/features/operations/operations-api';
 import { ApiError } from '@/lib/api';
-import { formatAmount } from '@/lib/format';
+import { formatAmount, roundTo } from '@/lib/format';
 import { useApiData } from '@/lib/use-api-data';
 import { colors, layout, radius, spacing, themedStyles, typography } from '@/theme';
 import { useThemeName } from '@/features/theme/theme-store';
@@ -52,6 +52,19 @@ function dateLabel(iso: string) {
 
 const dayParam = (iso: string) => iso.slice(0, 10);
 
+// Enough to drop float noise from adding two amounts that already have at most 8 decimals (crypto).
+const MAX_DECIMALS = 8;
+
+/** A transfer with the fee expense that charges it (null when there is none or it couldn't be loaded). */
+type OperationDetail = { operation: Operation; feeExpense: Operation | null };
+
+async function loadOperationDetail(id: string): Promise<OperationDetail> {
+  const operation = await loadOperation(id);
+  const feeId = operation.fee?.operation;
+  const feeExpense = feeId ? await loadOperation(feeId).catch(() => null) : null;
+  return { operation, feeExpense };
+}
+
 function deleteErrorMessage(error: unknown) {
   if (!(error instanceof ApiError)) return 'No se pudo conectar con el servidor. Revisa tu conexión y vuelve a intentarlo.';
   if (error.reference === 'DEBT_PENDING_NEGATIVE') return 'No se puede eliminar: la deuda quedaría con un pendiente negativo.';
@@ -74,13 +87,29 @@ function DetailRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-function detailRows(operation: Operation) {
+function feeRows({ fee, amount }: Operation, feeExpense: Operation | null) {
+  if (!fee || !amount.from) return [];
+  const { currency } = amount.from;
+  // Without an expense the fee rounded to 0 and charged nothing.
+  const charge = fee.operation ? feeExpense?.amount.from?.amount : 0;
+  if (charge === undefined) {
+    return [{ label: 'Comisión', value: fee.type === 'PERCENT' ? `${fee.value}%` : formatAmount(fee.value, currency) }];
+  }
+  const charged = formatAmount(charge, currency);
+  return [
+    { label: 'Comisión', value: fee.type === 'PERCENT' ? `${fee.value}% · ${charged}` : charged },
+    { label: 'Total cobrado', value: formatAmount(roundTo(amount.from.amount + charge, MAX_DECIMALS), currency) },
+  ];
+}
+
+function detailRows(operation: Operation, feeExpense: Operation | null) {
   const { from, to } = operation.wallets;
   if (operation.type === 'TRANSFER') {
     const rows = [];
     if (operation.amount.from) rows.push({ label: 'Importe', value: formatAmount(operation.amount.from.amount, operation.amount.from.currency) });
     if (operation.amount.to && operation.amount.to.currency !== operation.amount.from?.currency)
       rows.push({ label: 'Recibido', value: formatAmount(operation.amount.to.amount, operation.amount.to.currency) });
+    rows.push(...feeRows(operation, feeExpense));
     rows.push({ label: 'Fecha', value: dateLabel(operation.date) });
     rows.push({ label: 'De', value: from?.name ?? '—' });
     rows.push({ label: 'A', value: to?.name ?? '—' });
@@ -101,14 +130,15 @@ export default function OperationDetailScreen() {
   useThemeName();
   const insets = useSafeAreaInsets();
   const { id = '' } = useLocalSearchParams<{ id?: string }>();
-  const load = useCallback(() => loadOperation(id), [id]);
-  const { data: operation, error: loadError, retry } = useApiData(load);
+  const load = useCallback(() => loadOperationDetail(id), [id]);
+  const { data, error: loadError, retry } = useApiData(load);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const categoryColor = useCategoryColor();
-  const current = operation && operation._id === id ? operation : null;
+  const current = data && data.operation._id === id ? data.operation : null;
   const opening = current?.type === 'OPENING';
+  const feeOf = current?.feeOf;
   const debtOpening = current?.debt?.action === 'OPENING';
   const chip = current?.type === 'TRANSFER' ? 'Transferencia' : opening ? 'Saldo inicial' : (current?.category?.name ?? '');
   const accent = current ? categoryColor(current.category, typeColor(current.type)) : colors.brand;
@@ -126,13 +156,20 @@ export default function OperationDetailScreen() {
     router.navigate({ pathname: '/add-operation', params: { edit: current._id, at: String(Date.now()) } } as Href);
   };
 
+  const openTransfer = () => {
+    if (!feeOf) return;
+    router.navigate({ pathname: '/operation-detail', params: { id: feeOf, at: String(Date.now()) } } as Href);
+  };
+
   const remove = () => {
     if (!current) return;
     showConfirm({
       title: 'Eliminar operación',
       message: debtOpening
         ? 'Es la apertura de una deuda: se eliminará la deuda completa con todos sus pagos. Esta acción no se puede deshacer.'
-        : 'Se eliminará esta operación y dejará de contar en tus saldos. Esta acción no se puede deshacer.',
+        : current.fee?.operation
+          ? 'Se eliminará esta transferencia y su comisión, y dejarán de contar en tus saldos. Esta acción no se puede deshacer.'
+          : 'Se eliminará esta operación y dejará de contar en tus saldos. Esta acción no se puede deshacer.',
       confirmLabel: 'Eliminar',
       onConfirm: async () => {
         setDeleting(true);
@@ -196,7 +233,7 @@ export default function OperationDetailScreen() {
                   Detalles
                 </Text>
                 <View style={styles.rows}>
-                  {detailRows(current).map(row => (
+                  {detailRows(current, data?.feeExpense ?? null).map(row => (
                     <DetailRow key={row.label} label={row.label} value={row.value} />
                   ))}
                 </View>
@@ -207,6 +244,11 @@ export default function OperationDetailScreen() {
                 )}
                 {opening ? (
                   <Text style={styles.note}>El saldo inicial se gestiona desde su billetera.</Text>
+                ) : feeOf ? (
+                  <View style={styles.feeNote}>
+                    <Text style={styles.note}>Es la comisión de una transferencia: edítala desde la transferencia.</Text>
+                    <Button label="Ver transferencia" variant="outline" onPress={openTransfer} />
+                  </View>
                 ) : (
                   <View style={styles.actions}>
                     <View style={styles.action}>
@@ -264,6 +306,7 @@ const styles = themedStyles(() => ({
   action: { flex: 1 },
   pressed: { opacity: 0.85 },
   note: { ...typography.bodyMedium, color: colors.textMuted, textAlign: 'center' },
+  feeNote: { gap: spacing.lg, marginTop: spacing.sm },
   error: { ...typography.bodyMedium, color: colors.error, textAlign: 'center' },
   state: { paddingVertical: spacing.xxl, justifyContent: 'center', gap: spacing.lg },
   stateText: { ...typography.bodyMedium, color: colors.textSecondary, textAlign: 'center' },

@@ -209,6 +209,11 @@ const operationToDoc = (row: Row) =>
     wallets: compact({ from: sideToDoc(row, 'from'), to: sideToDoc(row, 'to') }),
     debt: row.debt_id === null ? undefined : { id: row.debt_id, action: row.debt_action, amount: row.debt_amount },
     adjustment: bool(row.adjustment) || undefined,
+    fee:
+      row.fee_type === null
+        ? undefined
+        : compact({ type: row.fee_type, value: row.fee_value, operation: row.fee_operation_id }),
+    feeOf: row.fee_of,
     ...audit(row),
   });
 
@@ -232,6 +237,7 @@ const operationFromDoc = (doc: Doc) => {
   const wallets = (doc.wallets ?? {}) as Doc;
   const category = (doc.category ?? null) as Doc | null;
   const debt = (doc.debt ?? null) as Doc | null;
+  const fee = (doc.fee ?? null) as Doc | null;
   return {
     id: text(doc._id),
     type: text(doc.type),
@@ -251,6 +257,10 @@ const operationFromDoc = (doc: Doc) => {
     debt_action: text(debt?.action),
     debt_amount: num(debt?.amount),
     adjustment: doc.adjustment ? 1 : 0,
+    fee_type: text(fee?.type),
+    fee_value: num(fee?.value),
+    fee_operation_id: text(fee?.operation),
+    fee_of: text(doc.feeOf),
     ...auditColumns(doc),
   };
 };

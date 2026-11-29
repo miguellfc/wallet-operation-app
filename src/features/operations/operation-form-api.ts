@@ -1,4 +1,5 @@
 import { authRequest } from '@/features/auth/auth-request';
+import type { FeeType } from '@/features/operations/operations-api';
 import { loadWallets, type WalletSummary } from '@/features/wallets/wallets-api';
 import { isLocal } from '@/lib/data-source';
 import { listCategories } from '@/lib/local-db/categories';
@@ -20,7 +21,11 @@ export type NewOperation = {
   category?: string;
   from?: string;
   to?: string;
+  fee?: { type: FeeType; value: number };
 };
+
+/** On an update, `fee: null` removes the fee of a transfer and its expense. */
+export type OperationChanges = Omit<Partial<NewOperation>, 'fee'> & { fee?: NewOperation['fee'] | null };
 
 type Page<T> = { data: T[] };
 
@@ -60,7 +65,7 @@ export async function convertAmount(amount: number, from: string, to: string) {
   });
 }
 
-export async function updateOperation(id: string, changes: Partial<NewOperation>) {
+export async function updateOperation(id: string, changes: OperationChanges) {
   if (isLocal) return local.updateLocalOperation(id, changes);
   return authRequest<{ _id: string }>(`/operations/${id}`, { method: 'PATCH', body: changes });
 }

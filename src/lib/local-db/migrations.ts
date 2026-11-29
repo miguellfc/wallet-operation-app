@@ -149,6 +149,15 @@ const MIGRATIONS: Migration[] = [
   CREATE INDEX recurrence_operations_operation ON recurrence_operations (operation_id);
 `,
   },
+  {
+    version: 2,
+    sql: `
+  ALTER TABLE operations ADD COLUMN fee_type TEXT CHECK (fee_type IN ('PERCENT', 'FIXED'));
+  ALTER TABLE operations ADD COLUMN fee_value REAL;
+  ALTER TABLE operations ADD COLUMN fee_operation_id TEXT;
+  ALTER TABLE operations ADD COLUMN fee_of TEXT;
+`,
+  },
 ];
 
 export async function migrate(db: SQLiteDatabase) {

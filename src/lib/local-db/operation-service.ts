@@ -1,4 +1,6 @@
-import type { NewOperation as OperationInput } from '@/features/operations/operation-form-api';
+import type { SQLiteDatabase } from 'expo-sqlite';
+
+import type { OperationChanges, NewOperation as OperationInput } from '@/features/operations/operation-form-api';
 import type { OperationType, RangeOperations } from '@/features/operations/operations-api';
 import { ApiError } from '@/lib/api';
 
@@ -8,12 +10,15 @@ import { getDatabase } from './database';
 import { convert } from './exchange-rates';
 import { decimalsOf, notFound, roundHalfUp } from './money';
 import {
+  assertFeeAllowed,
   assertSufficientBalance,
   buildAmount,
   buildCategory,
+  buildFee,
   buildWallets,
   isCategoryType,
   USER_TYPES,
+  type PreparedFee,
 } from './operation-builders';
 import {
   findOperation,
@@ -31,9 +36,32 @@ import { requireProfile } from './profile';
 const inputAmount = (operation: NewOperation, type: OperationType) =>
   (type === 'INCOME' ? (operation.to ?? operation.from) : (operation.from ?? operation.to))!.amount;
 
+/** After a transfer is written: updates, creates or removes its fee expense and records the result on it. */
+async function syncFee(
+  db: SQLiteDatabase,
+  transferId: string,
+  transfer: NewOperation,
+  oldFeeId: string | undefined,
+  fee: PreparedFee | null,
+) {
+  let feeId: string | undefined;
+  if (fee?.operation) {
+    const expense: NewOperation = { ...fee.operation, feeOf: transferId };
+    if (oldFeeId) await writeOperation(db, oldFeeId, expense);
+    feeId = oldFeeId ?? (await insertOperation(db, expense));
+  } else if (oldFeeId) {
+    await softDeleteOperation(db, oldFeeId);
+  }
+  await writeOperation(db, transferId, {
+    ...transfer,
+    fee: fee ? { ...fee.config, ...(feeId ? { operation: feeId } : {}) } : undefined,
+  });
+}
+
 export async function createLocalOperation(input: OperationInput) {
   if (!USER_TYPES.includes(input.type)) throw new ApiError(400, 'INVALID_OPERATION_TYPE');
   if (isCategoryType(input.type) && !input.category) throw new ApiError(400, 'CATEGORY_REQUIRED');
+  assertFeeAllowed(input.type, input.fee);
   const [db, profile] = await Promise.all([getDatabase(), requireProfile()]);
   let id = '';
   await db.withTransactionAsync(async () => {
@@ -45,21 +73,26 @@ export async function createLocalOperation(input: OperationInput) {
       ...(await buildAmount(db, input.amount, input.type, wallets, profile)),
       ...(isCategoryType(input.type) ? { category: await buildCategory(db, input.type, input.category!) } : {}),
     };
-    await assertSufficientBalance(db, operation);
+    // A transfer with a fee: the source pays the amount plus the fee, and the fee is an expense of its own.
+    const fee = input.fee ? await buildFee(db, operation, input.fee, profile) : null;
+    await assertSufficientBalance(db, operation, [], fee?.amount);
     id = await insertOperation(db, operation);
+    if (fee) await syncFee(db, id, operation, undefined, fee);
   });
   return { _id: id };
 }
 
-export async function updateLocalOperation(id: string, changes: Partial<OperationInput>) {
+export async function updateLocalOperation(id: string, changes: OperationChanges) {
   const [db, profile] = await Promise.all([getDatabase(), requireProfile()]);
   await db.withTransactionAsync(async () => {
     const current = await readOperationDraft(db, id);
     if (!current) throw notFound();
     if (current.type === 'OPENING') throw new ApiError(400, 'OPENING_OPERATION_LOCKED');
+    if (current.feeOf) throw new ApiError(400, 'TRANSFER_FEE_LOCKED');
 
     const type = changes.type ?? current.type;
     const typeChanged = type !== current.type;
+    assertFeeAllowed(type, changes.fee);
     if (current.debt && typeChanged) throw new ApiError(400, 'DEBT_OPERATION_TYPE_LOCKED');
     if (current.debt && changes.category) throw new ApiError(400, 'DEBT_OPERATION_CATEGORY_LOCKED');
     if (typeChanged && isCategoryType(type) && !changes.category) throw new ApiError(400, 'CATEGORY_REQUIRED');
@@ -89,7 +122,6 @@ export async function updateLocalOperation(id: string, changes: Partial<Operatio
       next.from = built.from;
       next.to = built.to;
       next.user = built.user;
-      if (!current.debt) await assertSufficientBalance(db, next, id);
     }
 
     if (current.debt) {
@@ -97,7 +129,22 @@ export async function updateLocalOperation(id: string, changes: Partial<Operatio
       await updateDebtOperation(db, id, next, { amountChanged, dateChanged }, profile);
       return;
     }
-    await writeOperation(db, id, next);
+
+    // The fee follows its transfer: kept (and recomputed) unless the update removes it with `fee: null` or the
+    // operation stops being a transfer.
+    const feeInput =
+      type !== 'TRANSFER'
+        ? null
+        : changes.fee === undefined
+          ? current.fee && { type: current.fee.type, value: current.fee.value }
+          : changes.fee;
+    const fee = feeInput ? await buildFee(db, next, feeInput, profile) : null;
+    const oldFeeId = current.fee?.operation;
+    if (amountChanged || fee || current.fee) {
+      await assertSufficientBalance(db, next, oldFeeId ? [id, oldFeeId] : [id], fee?.amount);
+    }
+    if (fee || current.fee) await syncFee(db, id, next, oldFeeId, fee);
+    else await writeOperation(db, id, next);
   });
   return { _id: id };
 }
@@ -107,12 +154,17 @@ export async function deleteLocalOperation(id: string) {
   const current = await readOperationDraft(db, id);
   if (!current) throw notFound();
   if (current.type === 'OPENING') throw new ApiError(400, 'OPENING_OPERATION_LOCKED');
+  if (current.feeOf) throw new ApiError(400, 'TRANSFER_FEE_LOCKED');
   if (current.debt) {
     const link = current.debt;
     await db.withTransactionAsync(() => removeDebtOperation(db, id, link));
     return;
   }
-  await softDeleteOperation(db, id);
+  const feeId = current.fee?.operation;
+  await db.withTransactionAsync(async () => {
+    await softDeleteOperation(db, id);
+    if (feeId) await softDeleteOperation(db, feeId);
+  });
 }
 
 export async function getLocalOperation(id: string) {
