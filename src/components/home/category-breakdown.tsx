@@ -1,3 +1,4 @@
+import { router, type Href } from 'expo-router';
 import { useState } from 'react';
 import { Text, View } from 'react-native';
 
@@ -17,6 +18,12 @@ const OPTIONS: [{ value: OperationKind; label: string }, { value: OperationKind;
 ];
 
 type CategoryBreakdownProps = { categories: CategoryTotal[]; currencyCode: string };
+
+const openCategory = ({ category, type }: CategoryTotal) =>
+  router.navigate({
+    pathname: '/category-detail',
+    params: { id: category.id, type, name: category.name, at: String(Date.now()) },
+  } as Href);
 
 export function CategoryBreakdown({ categories, currencyCode }: CategoryBreakdownProps) {
   const [kind, setKind] = useState<OperationKind>('EXPENSE');
@@ -45,6 +52,7 @@ export function CategoryBreakdown({ categories, currencyCode }: CategoryBreakdow
                   percent={`${Math.round((item.total / total) * 100)}%`}
                   color={colorOf(item)}
                   iconBackground={softColor(colorOf(item), 0.1)}
+                  onPress={() => openCategory(item)}
                 />
               </Reveal>
             ))}

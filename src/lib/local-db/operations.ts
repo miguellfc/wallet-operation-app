@@ -273,6 +273,20 @@ export async function rangeOperations(db: SQLiteDatabase, from: string, to: stri
   return rows.map(toOperation);
 }
 
+/**
+ * The operations a category total is made of (the rule of the category totals: income or expense of that type, no
+ * debt and no adjustment), newest first.
+ */
+export async function categoryOperations(db: SQLiteDatabase, categoryId: string, type: 'INCOME' | 'EXPENSE', limit: number) {
+  const rows = await db.getAllAsync<OperationRow>(
+    `SELECT ${OPERATION_COLUMNS} FROM operations
+     WHERE deleted = 0 AND category_id = ? AND type = ? AND debt_id IS NULL AND adjustment = 0
+     ORDER BY date DESC, id DESC LIMIT ?`,
+    [categoryId, type, limit],
+  );
+  return rows.map(toOperation);
+}
+
 export async function rangeIncomeExpense(db: SQLiteDatabase, from: string, to: string) {
   const row = await db.getFirstAsync<{ income: number | null; expense: number | null }>(
     `SELECT SUM(CASE WHEN type = 'INCOME' THEN amount_user_amount ELSE 0 END) AS income,
