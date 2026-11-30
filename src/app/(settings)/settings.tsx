@@ -44,6 +44,11 @@ const openCurrency = () => router.navigate('/currency' as Href);
 
 const openExchangeRates = () => router.navigate('/exchange-rates' as Href);
 
+const openRateSources = () => router.navigate('/rate-sources' as Href);
+
+const KEY_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"><circle cx="8" cy="15" r="4"/><path d="m10.85 12.15l8.65-8.65m-3 3l2 2m-4-1l2 2"/></g></svg>';
+
 const openBackup = () => router.navigate('/backup' as Href);
 
 const openAccount = () => router.navigate('/account' as Href);
@@ -110,6 +115,14 @@ export default function SettingsScreen() {
                 detail="Configura las tasas de cambio"
                 onPress={openExchangeRates}
               />
+              {isLocal && (
+                <SettingsCard
+                  icon={<SvgXml xml={KEY_ICON} color={colors.textInverse} width={28} height={28} />}
+                  title="Fuentes de tasas"
+                  detail="Activa elTOQUE o CoinGecko con tus credenciales"
+                  onPress={openRateSources}
+                />
+              )}
               <SettingsCard
                 icon={<SvgXml xml={CATEGORY_ICON} color={colors.textInverse} width={28} height={28} />}
                 title="Categoría"

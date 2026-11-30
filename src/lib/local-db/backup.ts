@@ -126,6 +126,10 @@ const rateToDoc = (row: Row) =>
     currency: currencyOf(row, 'currency'),
     exchangeRate: row.exchange_rate,
     targetCurrency: row.target_currency,
+    mode: row.mode,
+    source: row.source,
+    syncedAt: row.synced_at,
+    notice: row.notice,
     ...audit(row),
   });
 
@@ -134,6 +138,11 @@ const rateFromDoc = (doc: Doc) => ({
   ...currencyColumns('currency', doc.currency),
   exchange_rate: num(doc.exchangeRate),
   target_currency: text(doc.targetCurrency),
+  // Backups made before the automatic mode have no mode: they are manual.
+  mode: doc.mode === 'AUTO' ? 'AUTO' : 'MANUAL',
+  source: doc.mode === 'AUTO' ? text(doc.source) : null,
+  synced_at: text(doc.syncedAt),
+  notice: text(doc.notice),
   ...auditColumns(doc),
 });
 

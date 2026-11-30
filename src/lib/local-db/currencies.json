@@ -582,6 +582,12 @@
     "type": "FIAT"
   },
   {
+    "code": "MLC",
+    "currency": "Moneda Libremente Convertible",
+    "symbol": "MLC",
+    "type": "FIAT"
+  },
+  {
     "code": "MMK",
     "currency": "Kyat",
     "symbol": "K",
