@@ -158,6 +158,21 @@ const MIGRATIONS: Migration[] = [
   ALTER TABLE operations ADD COLUMN fee_of TEXT;
 `,
   },
+  {
+    version: 3,
+    sql: `
+  ALTER TABLE exchange_rates ADD COLUMN mode TEXT NOT NULL DEFAULT 'MANUAL' CHECK (mode IN ('MANUAL', 'AUTO'));
+  ALTER TABLE exchange_rates ADD COLUMN source TEXT;
+  ALTER TABLE exchange_rates ADD COLUMN synced_at TEXT;
+  ALTER TABLE exchange_rates ADD COLUMN notice TEXT;
+
+  CREATE TABLE rate_sync (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    interval_hours INTEGER NOT NULL DEFAULT 24 CHECK (interval_hours IN (1, 6, 12, 24)),
+    last_sync_at TEXT
+  );
+`,
+  },
 ];
 
 export async function migrate(db: SQLiteDatabase) {

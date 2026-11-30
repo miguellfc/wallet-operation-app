@@ -9,7 +9,7 @@ import { ApiError } from '@/lib/api';
 import { findOrCreateAdjustmentCategory } from './categories';
 import { findLocalCurrency } from './currencies';
 import { getDatabase } from './database';
-import { convert, findRate, insertRate } from './exchange-rates';
+import { convert, findRate, insertRate, resolveRate, type ResolvedRate } from './exchange-rates';
 import { newId } from './ids';
 import { assertAmountDecimals, decimalsOf, notFound, roundHalfUp } from './money';
 import {
@@ -94,11 +94,32 @@ function resolveCurrency(code: string, type?: Currency['type']) {
   return currency;
 }
 
-async function ensureExchangeRate(db: SQLiteDatabase, currency: Currency, profile: LocalProfile, exchangeRate?: number) {
-  if (currency.code === profile.currency.code) return;
-  if ((await findRate(db, currency.code, profile.currency.code)) !== null) return;
-  if (exchangeRate === undefined) throw new ApiError(400, 'EXCHANGE_RATE_REQUIRED');
-  await insertRate(db, currency, exchangeRate, profile.currency.code);
+type RateFields = Pick<NewWallet, 'exchangeRate' | 'exchangeRateMode' | 'exchangeRateSource'>;
+
+/**
+ * The rate the wallet needs, read before the write transaction: an AUTO rate
+ * asks its source, so a failure leaves nothing saved and no network call runs
+ * inside the transaction. `null` when the wallet needs no new rate.
+ */
+async function prepareExchangeRate(
+  db: SQLiteDatabase,
+  currency: Currency,
+  profile: LocalProfile,
+  { exchangeRate, exchangeRateMode, exchangeRateSource }: RateFields,
+): Promise<ResolvedRate | null> {
+  if (currency.code === profile.currency.code) return null;
+  if ((await findRate(db, currency.code, profile.currency.code)) !== null) return null;
+  if (exchangeRateMode !== 'AUTO' && exchangeRate === undefined) throw new ApiError(400, 'EXCHANGE_RATE_REQUIRED');
+  return resolveRate(
+    { mode: exchangeRateMode ?? 'MANUAL', exchangeRate, source: exchangeRateSource },
+    currency.code,
+    profile.currency.code,
+  );
+}
+
+async function ensureExchangeRate(db: SQLiteDatabase, currency: Currency, profile: LocalProfile, rate: ResolvedRate | null) {
+  if (!rate || (await findRate(db, currency.code, profile.currency.code)) !== null) return;
+  await insertRate(db, currency, rate, profile.currency.code);
 }
 
 async function createOpening(db: SQLiteDatabase, wallet: WalletSnapshot, amount: number, date: string, profile: LocalProfile) {
@@ -193,14 +214,15 @@ export async function getWalletOperationsSince(id: string, from: string) {
   return walletOperationsSince(db, id, from);
 }
 
-export async function createWallet({ exchangeRate, ...input }: NewWallet) {
+export async function createWallet({ exchangeRate, exchangeRateMode, exchangeRateSource, ...input }: NewWallet) {
   const [db, profile] = await Promise.all([getDatabase(), requireProfile()]);
   const currency = resolveCurrency(input.currency, input.currencyType);
   if (input.initAmount > 0) assertAmountDecimals(input.initAmount, currency);
+  const rate = await prepareExchangeRate(db, currency, profile, { exchangeRate, exchangeRateMode, exchangeRateSource });
   const id = newId();
   const now = new Date().toISOString();
   await db.withTransactionAsync(async () => {
-    await ensureExchangeRate(db, currency, profile, exchangeRate);
+    await ensureExchangeRate(db, currency, profile, rate);
     await db.runAsync(
       `INSERT INTO wallets (id, name, type, color, icon, excluded, currency_code, currency_name, currency_symbol, currency_type, init_amount, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -228,7 +250,10 @@ export async function createWallet({ exchangeRate, ...input }: NewWallet) {
   return { _id: id };
 }
 
-export async function updateWallet(id: string, { exchangeRate, currency: code, currencyType, ...changes }: WalletChanges) {
+export async function updateWallet(
+  id: string,
+  { exchangeRate, exchangeRateMode, exchangeRateSource, currency: code, currencyType, ...changes }: WalletChanges,
+) {
   const [db, profile] = await Promise.all([getDatabase(), requireProfile()]);
   const current = await findWalletRow(db, id);
   const currency = code ? resolveCurrency(code, currencyType) : currencyOf(current);
@@ -238,6 +263,9 @@ export async function updateWallet(id: string, { exchangeRate, currency: code, c
 
   if (currencyChanged && (await hasActiveWalletOperations(db, id))) throw new ApiError(409, 'WALLET_HAS_OPERATIONS');
   if (amountChanged && initAmount > 0) assertAmountDecimals(initAmount, currency);
+  const rate = currencyChanged
+    ? await prepareExchangeRate(db, currency, profile, { exchangeRate, exchangeRateMode, exchangeRateSource })
+    : null;
 
   const next: WalletRow = {
     ...current,
@@ -254,7 +282,7 @@ export async function updateWallet(id: string, { exchangeRate, currency: code, c
   };
 
   await db.withTransactionAsync(async () => {
-    if (currencyChanged) await ensureExchangeRate(db, currency, profile, exchangeRate);
+    if (currencyChanged) await ensureExchangeRate(db, currency, profile, rate);
     const opening = await findOpening(db, id);
     const rebuild = initAmount > 0 && (currencyChanged || (amountChanged && !opening));
 
