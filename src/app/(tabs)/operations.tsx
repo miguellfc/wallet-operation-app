@@ -1,6 +1,7 @@
 import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, RefreshControl, SectionList, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, RefreshControl, SectionList, Text, View } from 'react-native';
+import { SvgXml } from 'react-native-svg';
 
 import { StickyHeader } from '@/components/home/sticky-header';
 import { DatePickerChip } from '@/components/operations/date-picker-chip';
@@ -28,6 +29,12 @@ import { ReplayOnFocus } from '@/lib/motion';
 import { useApiData } from '@/lib/use-api-data';
 import { colors, layout, radius, spacing, themedStyles, typography } from '@/theme';
 import { useThemeName } from '@/features/theme/theme-store';
+
+// A month grid, so it doesn't look like the date chip's calendar next to it.
+const MONTH_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"><rect width="18" height="17" x="3" y="4" rx="3"/><path d="M3 9h18M8 2v4m8-4v4M7.5 13h1m3 0h1m3 0h1m-9 4h1m3 0h1"/></g></svg>';
+
+const openCalendar = () => router.navigate('/calendar' as Href);
 
 type Filter = 'ALL' | 'EXPENSE' | 'INCOME' | 'TRANSFER';
 
@@ -160,7 +167,19 @@ export default function OperationsScreen() {
     <View style={styles.header}>
       <View style={styles.subheader}>
         <Text style={styles.overline}>Cierre en tiempo real</Text>
-        <DatePickerChip value={range} onChange={changeRange} />
+        <View style={styles.chips}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Calendario"
+            accessibilityHint="Muestra el mes con el neto de cada día"
+            hitSlop={{ top: 10, bottom: 10 }}
+            onPress={openCalendar}
+            style={({ pressed }) => [styles.chip, pressed && styles.chipPressed]}>
+            <SvgXml xml={MONTH_ICON} color={colors.textSecondary} width={12} height={12} />
+            <Text style={styles.chipLabel}>Calendario</Text>
+          </Pressable>
+          <DatePickerChip value={range} onChange={changeRange} />
+        </View>
       </View>
       <Reveal index={0}>
         <DayBalanceCard
@@ -263,6 +282,22 @@ const styles = themedStyles(() => ({
   contentTop: { paddingTop: spacing.sm },
   subheader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
   overline: { ...typography.labelOverline, color: colors.textSecondary, flexShrink: 1 },
+  chips: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  // Same look as DatePickerChip, its neighbour.
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 24,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.surface,
+    backgroundColor: colors.surfaceSubtle,
+  },
+  chipPressed: { opacity: 0.8 },
+  chipLabel: { ...typography.labelLegend, color: colors.textSecondary },
   totals: { flexDirection: 'row', gap: 21 },
   separator: { height: spacing.sm },
   sectionHeaderFirst: { paddingBottom: spacing.sm },
