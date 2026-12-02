@@ -121,11 +121,12 @@ export async function createLocalRecurrence(operationId: string, { recurrence, c
   return { _id: id };
 }
 
+/** Every recurrence, finished ones included (last), the active ones by their next execution. */
 export async function listLocalRecurrences(): Promise<RecurrenceItem[]> {
   const db = await getDatabase();
   const rows = await db.getAllAsync<RecurrenceRow>(
-    `SELECT ${RECURRENCE_COLUMNS} FROM recurrences WHERE deleted = 0 AND completed = 0
-     ORDER BY next_execution IS NULL, next_execution, id`,
+    `SELECT ${RECURRENCE_COLUMNS} FROM recurrences WHERE deleted = 0
+     ORDER BY completed, next_execution IS NULL, next_execution, id`,
   );
   return Promise.all(
     rows.map(async row => {
@@ -139,6 +140,7 @@ export async function listLocalRecurrences(): Promise<RecurrenceItem[]> {
           _id: row.id,
           recurrence: row.recurrence,
           nextExecution: row.next_execution,
+          completed: row.completed === 1,
           operations: links.map(link => link.operation_id),
         },
         ...(template ? { template: toOperation(template) } : {}),
@@ -356,9 +358,15 @@ export async function getLocalRecurrence(id: string): Promise<{ recurrence: Recu
   };
 }
 
+/** A finished recurrence is history: it can be read, but not edited or removed (as `RECURRENCE_COMPLETED_LOCKED` in the API). */
+function assertNotCompleted(row: RecurrenceRow) {
+  if (row.completed === 1) throw new ApiError(400, 'RECURRENCE_COMPLETED_LOCKED');
+}
+
 export async function updateLocalRecurrence(id: string, { recurrence, configuration }: RecurrencePayload) {
   await runExclusive(async db => {
     const row = await findRecurrenceRow(db, id);
+    assertNotCompleted(row);
     const { end: requestedEnd, ...rest } = configuration;
     const current = endOf(row);
     const end: ScheduleEnd = {
@@ -397,7 +405,7 @@ export async function updateLocalRecurrence(id: string, { recurrence, configurat
 
 export async function deleteLocalRecurrence(id: string) {
   await runExclusive(async db => {
-    await findRecurrenceRow(db, id);
+    assertNotCompleted(await findRecurrenceRow(db, id));
     const now = new Date().toISOString();
     await db.runAsync('UPDATE recurrences SET deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ?', [now, now, id]);
   });

@@ -92,12 +92,14 @@ function loadErrorMessage(error: unknown) {
 function deleteErrorMessage(error: unknown) {
   if (!(error instanceof ApiError)) return CONNECTION_ERROR;
   if (error.status === 404) return 'Esta deuda ya no existe.';
+  if (error.reference === 'DEBT_PAID_LOCKED') return 'Esta deuda ya está saldada y no se puede cambiar.';
   return 'No se pudo eliminar la deuda. Vuelve a intentarlo.';
 }
 
 function paymentErrorMessage(error: unknown, currency: string) {
   if (!(error instanceof ApiError)) return CONNECTION_ERROR;
   if (error.reference === 'DEBT_PAYMENT_EXCEEDS_PENDING') return 'El pago supera lo que queda pendiente de la deuda.';
+  if (error.reference === 'DEBT_PAID_LOCKED') return 'Esta deuda ya está saldada y no se puede cambiar.';
   if (error.reference === 'INSUFFICIENT_BALANCE') return 'La billetera no tiene saldo suficiente para ese importe.';
   if (error.reference === 'AMOUNT_DECIMALS_EXCEEDED') return `El importe tiene más decimales de los que admite ${currency}.`;
   if (error.status === 404)
@@ -390,17 +392,21 @@ export default function DebtDetailScreen() {
                     {error}
                   </Text>
                 )}
-                <View style={styles.buttons}>
-                  <Button label="Registrar pago" onPress={() => setPaying(true)} disabled={deleting} />
-                  <View style={styles.actions}>
-                    <View style={styles.action}>
-                      <Button label="Editar" onPress={() => editDebt(debt._id)} disabled={deleting} />
-                    </View>
-                    <View style={styles.action}>
-                      <Button label="Eliminar" variant="danger" onPress={remove} loading={deleting} />
+                {debt.status === 'PAID' ? (
+                  <Text style={styles.locked}>Deuda saldada: queda en tu historial y ya no se puede cambiar.</Text>
+                ) : (
+                  <View style={styles.buttons}>
+                    <Button label="Registrar pago" onPress={() => setPaying(true)} disabled={deleting} />
+                    <View style={styles.actions}>
+                      <View style={styles.action}>
+                        <Button label="Editar" onPress={() => editDebt(debt._id)} disabled={deleting} />
+                      </View>
+                      <View style={styles.action}>
+                        <Button label="Eliminar" variant="danger" onPress={remove} loading={deleting} />
+                      </View>
                     </View>
                   </View>
-                </View>
+                )}
               </View>
               <Text style={styles.listTitle} accessibilityRole="header">
                 Operaciones
@@ -483,6 +489,7 @@ const styles = themedStyles(() => ({
   detailLabel: { ...typography.labelOverline, width: 120, maxWidth: '45%', flexShrink: 0, color: colors.textSecondary },
   detailValue: { ...typography.bodyMedium, fontSize: 13, flex: 1, textAlign: 'right', color: colors.textPrimary },
   buttons: { gap: 14, marginTop: spacing.sm },
+  locked: { ...typography.bodyMedium, color: colors.textMuted, textAlign: 'center', marginTop: spacing.sm },
   actions: { flexDirection: 'row', gap: 18 },
   action: { flex: 1 },
   pressed: { opacity: 0.85 },

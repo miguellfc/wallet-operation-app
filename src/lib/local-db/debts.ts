@@ -84,6 +84,11 @@ const currencyOf = (row: DebtRow): Currency => ({
 
 const pendingNegative = () => new ApiError(400, 'DEBT_PENDING_NEGATIVE');
 
+/** A paid debt is history: it can be read, but not edited, removed or added to (as `DEBT_PAID_LOCKED` in the API). */
+function assertNotPaid(debt: { status: DebtRow['status'] }) {
+  if (debt.status === 'PAID') throw new ApiError(400, 'DEBT_PAID_LOCKED');
+}
+
 async function findDebtRow(db: SQLiteDatabase, id: string) {
   const row = await db.getFirstAsync<DebtRow>(`SELECT ${DEBT_COLUMNS} FROM debts WHERE id = ? AND deleted = 0`, [id]);
   if (!row) throw notFound();
@@ -162,16 +167,20 @@ async function buildDebtOperation(
   return operation;
 }
 
-export async function listOpenDebts(): Promise<Debt[]> {
+/** Every debt, paid ones included; `openOnly` keeps the PENDING and PARTIAL ones. */
+export async function listDebts(openOnly = false): Promise<Debt[]> {
   const db = await getDatabase();
+  const open = openOnly ? " AND status IN ('PENDING', 'PARTIAL')" : '';
   const rows = await db.getAllAsync<DebtRow>(
-    `SELECT ${DEBT_COLUMNS} FROM debts WHERE deleted = 0 AND status IN ('PENDING', 'PARTIAL') ORDER BY date DESC, id DESC`,
+    `SELECT ${DEBT_COLUMNS} FROM debts WHERE deleted = 0${open} ORDER BY date DESC, id DESC`,
   );
   return rows.map(row => ({
     _id: row.id,
     person: row.person,
     type: row.type,
     pending: row.pending,
+    amount: row.amount,
+    status: row.status,
     ...(row.description ? { description: row.description } : {}),
     currency: { code: row.currency_code },
   }));
@@ -179,7 +188,7 @@ export async function listOpenDebts(): Promise<Debt[]> {
 
 export async function localDebtSummary(): Promise<DebtSummary> {
   const db = await getDatabase();
-  const [profile, debts] = await Promise.all([profileOf(db), listOpenDebts()]);
+  const [profile, debts] = await Promise.all([profileOf(db), listDebts(true)]);
   const converter = userConverter(db, profile.currency);
   const sums = { LENT: { total: 0, count: 0 }, BORROWED: { total: 0, count: 0 } };
   for (const debt of debts) {
@@ -279,6 +288,7 @@ export async function addDebtOperation(
   return runExclusive(async db => {
     const profile = await profileOf(db);
     const debt = await findDebtRow(db, id);
+    assertNotPaid(debt);
     const wallet = await findWalletSnapshot(db, input.wallet);
     const debtAmount = await toDebtCurrency(db, input.amount, wallet.currency, currencyOf(debt), profile);
     const exceeds = () => new ApiError(400, 'DEBT_PAYMENT_EXCEEDS_PENDING');
@@ -303,6 +313,7 @@ export async function updateDebt(
 ) {
   await runExclusive(async db => {
     const debt = await findDebtRow(db, id);
+    assertNotPaid(debt);
     await db.runAsync(
       'UPDATE debts SET person = ?, date = ?, color = ?, description = ?, updated_at = ? WHERE id = ?',
       [
@@ -325,7 +336,7 @@ export async function updateDebt(
 }
 
 async function removeDebtRows(db: SQLiteDatabase, id: string) {
-  await findDebtRow(db, id);
+  assertNotPaid(await findDebtRow(db, id));
   const now = new Date().toISOString();
   await db.runAsync('UPDATE debts SET deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ?', [now, now, id]);
   await db.runAsync(
@@ -339,6 +350,7 @@ export async function deleteDebt(id: string) {
 }
 
 export async function removeDebtOperation(db: SQLiteDatabase, operationId: string, link: NonNullable<NewOperation['debt']>) {
+  assertNotPaid(await findDebtRow(db, link.id));
   if (link.action === 'OPENING') {
     await removeDebtRows(db, link.id);
     return;
@@ -355,8 +367,9 @@ export async function updateDebtOperation(
   profile: LocalProfile,
 ) {
   const link = next.debt!;
+  const debt = await findDebtRow(db, link.id);
+  assertNotPaid(debt);
   if (options.amountChanged) {
-    const debt = await findDebtRow(db, link.id);
     const side = next.type === 'EXPENSE' ? next.from! : next.to!;
     const debtCurrency = currencyOf(debt);
     if (link.action === 'OPENING' && side.wallet.currency.code !== debtCurrency.code) {

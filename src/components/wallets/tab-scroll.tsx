@@ -24,6 +24,11 @@ function loadErrorMessage(error: unknown) {
   return 'El servidor no pudo cargar estos datos. Vuelve a intentarlo en un momento.';
 }
 
+/** The message of a list with nothing in it, shown under the list's summary card, which stays. */
+export function ListEmpty({ children }: { children: string }) {
+  return <Text style={[styles.stateText, styles.listEmpty]}>{children}</Text>;
+}
+
 export function TabScroll({ header, skeleton, loading, error, empty, refreshing, onRefresh, onRetry, children }: TabScrollProps) {
   const insets = useSafeAreaInsets();
   let body = children;
@@ -72,4 +77,5 @@ const styles = themedStyles(() => ({
   state: { paddingVertical: spacing.xxl, gap: spacing.lg },
   stateText: { ...typography.bodyMedium, color: colors.textSecondary, textAlign: 'center' },
   empty: { paddingVertical: spacing.xxl },
+  listEmpty: { paddingVertical: spacing.xl },
 }));

@@ -68,6 +68,7 @@ async function loadOperationDetail(id: string): Promise<OperationDetail> {
 function deleteErrorMessage(error: unknown) {
   if (!(error instanceof ApiError)) return 'No se pudo conectar con el servidor. Revisa tu conexión y vuelve a intentarlo.';
   if (error.reference === 'DEBT_PENDING_NEGATIVE') return 'No se puede eliminar: la deuda quedaría con un pendiente negativo.';
+  if (error.reference === 'DEBT_PAID_LOCKED') return 'Esta operación es de una deuda saldada y no se puede eliminar.';
   if (error.status === 404) return 'Esta operación ya no existe.';
   return 'No se pudo eliminar la operación. Vuelve a intentarlo.';
 }
