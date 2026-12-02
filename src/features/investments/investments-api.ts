@@ -9,6 +9,7 @@ import type {
   InvestmentDocument,
   InvestmentSummary,
   NewInvestment,
+  NewInvestmentPayout,
 } from './investment-types';
 
 type Page<T> = { data: T[]; total: number };
@@ -17,11 +18,15 @@ const PAGE_SIZE = 200;
 
 const MESSAGES = new Map<string | undefined, string>(Object.entries({
   INVESTMENT_LOSS_EXCEEDS_AMOUNT: 'La pérdida no puede ser mayor que lo invertido.',
-  INVESTMENT_RETURN_MISMATCH: 'El reparto debe sumar exactamente el total que vuelve.',
+  INVESTMENT_RETURN_MISMATCH: 'El reparto debe sumar exactamente lo que falta por volver.',
+  INVESTMENT_PAYOUT_EXCEEDS_TOTAL: 'Con este cobro se superaría el total esperado. Registra el extra al completarla.',
+  INVESTMENT_PAYOUT_NOT_LAST: 'Solo se puede eliminar el último cobro registrado.',
+  INVESTMENT_HAS_PAYOUTS: 'Esta inversión ya tiene cobros, así que no se puede cambiar el importe ni la billetera.',
+  INVESTMENT_TOTAL_BELOW_RECEIVED: 'El total no puede ser menor que lo que ya has cobrado.',
   INVESTMENT_RETURN_DUPLICATED: 'Cada billetera solo puede aparecer una vez en el reparto.',
   INVESTMENT_RETURN_TOO_SMALL:
     'Un importe del reparto es demasiado pequeño para la moneda de su billetera. Súbelo o elige otra billetera.',
-  INVESTMENT_DATE_INVALID: 'La fecha de cierre no puede ser anterior al día de inicio.',
+  INVESTMENT_DATE_INVALID: 'Revisa las fechas: no pueden ser anteriores al inicio ni el inicio posterior a un cobro.',
   INVESTMENT_COMPLETED: 'Esta inversión ya está completada y no se puede cambiar.',
   INVESTMENT_WALLET_DELETED: 'La billetera de origen ya no existe, así que no se puede hacer ese cambio.',
   INVESTMENT_CHANGED: 'La inversión ha cambiado mientras se guardaba. Vuelve a intentarlo.',
@@ -73,10 +78,22 @@ export async function completeInvestment(id: string, input: InvestmentCompletion
   return authRequest<InvestmentDocument>(`/investments/${id}/complete`, { method: 'POST', body: input });
 }
 
+export async function addInvestmentPayout(id: string, input: NewInvestmentPayout) {
+  if (isLocal) return local.addInvestmentPayout(id, input);
+  return authRequest<InvestmentDocument>(`/investments/${id}/payouts`, { method: 'POST', body: input });
+}
+
+export async function deleteInvestmentPayout(id: string, payoutId: string) {
+  if (isLocal) return local.deleteInvestmentPayout(id, payoutId);
+  return authRequest<InvestmentDocument>(`/investments/${id}/payouts/${payoutId}`, { method: 'DELETE' });
+}
+
 const FAILURES = {
   save: 'No se pudo guardar la inversión. Vuelve a intentarlo.',
   delete: 'No se pudo eliminar la inversión. Vuelve a intentarlo.',
   complete: 'No se pudo completar la inversión. Vuelve a intentarlo.',
+  payout: 'No se pudo registrar el cobro. Vuelve a intentarlo.',
+  deletePayout: 'No se pudo eliminar el cobro. Vuelve a intentarlo.',
 };
 
 const CONNECTION_ERROR = 'No se pudo conectar con el servidor. Revisa tu conexión y vuelve a intentarlo.';

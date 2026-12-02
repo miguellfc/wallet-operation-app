@@ -1,4 +1,4 @@
-import type { InvestmentValue } from './investment-types';
+import type { InvestmentPayout, InvestmentValue } from './investment-types';
 
 export type InvestmentTotals = { expectedProfit: number; variation: number; result: number; total: number };
 
@@ -53,8 +53,31 @@ export function remainingToReturn(total: number, returns: number[], decimals: nu
   return roundInvestment(total - returned, decimals);
 }
 
-export function splitReturns(amount: number, total: number, returns: number[], decimals: number) {
-  const capitalPool = roundInvestment(Math.min(amount, total), decimals);
+export function payoutSums(payouts: Pick<InvestmentPayout, 'amount' | 'capital'>[] | undefined, decimals: number) {
+  const list = payouts ?? [];
+  return {
+    received: roundInvestment(list.reduce((sum, payout) => sum + payout.amount, 0), decimals),
+    capitalReceived: roundInvestment(list.reduce((sum, payout) => sum + payout.capital, 0), decimals),
+  };
+}
+
+export function expectedTotal(amount: number, profit: InvestmentValue, decimals: number) {
+  return roundInvestment(amount + expectedProfit(amount, profit, decimals), decimals);
+}
+
+export function splitPayout(amount: number, capitalReceived: number, payout: number, decimals: number) {
+  const capital = roundInvestment(Math.max(0, Math.min(payout, amount - capitalReceived)), decimals);
+  return { capital, result: roundInvestment(payout - capital, decimals) };
+}
+
+export function splitReturns(
+  amount: number,
+  total: number,
+  returns: number[],
+  decimals: number,
+  capitalReceived = 0,
+) {
+  const capitalPool = roundInvestment(Math.max(0, Math.min(amount, total) - capitalReceived), decimals);
   let previous = 0;
   return returns.map(value => {
     const capital = roundInvestment(

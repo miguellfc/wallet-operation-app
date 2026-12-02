@@ -7,7 +7,7 @@ import { Reveal } from '@/components/ui/reveal';
 import { SkeletonHero, SkeletonRows, SkeletonSummaryPair } from '@/components/ui/skeleton';
 import { LIST_SUMMARY_ITEMS, ListSummary } from '@/components/wallets/list-summary';
 import { TabScroll } from '@/components/wallets/tab-scroll';
-import { expectedProfit } from '@/features/investments/investment-math';
+import { expectedProfit, expectedTotal, payoutSums } from '@/features/investments/investment-math';
 import { loadInvestmentSummary, loadInvestments } from '@/features/investments/investments-api';
 import { currencyDecimals, formatAmount } from '@/lib/format';
 import { useApiData } from '@/lib/use-api-data';
@@ -60,7 +60,15 @@ export function InvestmentsView({ header }: { header?: ReactNode }) {
                 value: data.summary.expectedProfit,
                 caption: profitShare(data.summary.expectedProfit, data.summary.invested),
               },
-              { kind: 'NEUTRAL', label: 'Al completar', value: data.summary.total, caption: 'Capital + ganancia' },
+              {
+                kind: 'NEUTRAL',
+                label: 'Por cobrar',
+                value: data.summary.pending,
+                caption:
+                  data.summary.received > 0
+                    ? `Cobrado: ${formatAmount(data.summary.received, data.summary.currency.code)}`
+                    : 'Capital + ganancia',
+              },
             ]}
             title="Abiertas"
           />
@@ -69,7 +77,14 @@ export function InvestmentsView({ header }: { header?: ReactNode }) {
               const code = investment.currency.code;
               const decimals = currencyDecimals(code, investment.currency.type);
               const profit = formatAmount(expectedProfit(investment.amount, investment.profit, decimals), code);
-              const detail = `Ganancia esperada: ${profit}`;
+              const { received } = payoutSums(investment.payouts, decimals);
+              const detail =
+                received > 0
+                  ? `Cobrado ${formatAmount(received, code)} de ${formatAmount(
+                      expectedTotal(investment.amount, investment.profit, decimals),
+                      code,
+                    )}`
+                  : `Ganancia esperada: ${profit}`;
               const amount = formatAmount(investment.amount, code);
               return (
                 <Reveal key={investment._id} index={index + LIST_SUMMARY_ITEMS}>

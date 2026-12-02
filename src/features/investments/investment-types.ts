@@ -26,12 +26,24 @@ export type InvestmentCompletionInput = {
   returns: InvestmentReturn[];
 };
 
+export type NewInvestmentPayout = { wallet: string; amount: number; date?: string | null };
+
+export type InvestmentPayout = {
+  _id: string;
+  date: string;
+  wallet: InvestmentRef;
+  amount: number;
+  capital: number;
+  result: number;
+};
+
 export type InvestmentCompletion = {
   date: string;
   variation?: InvestmentValue;
   expectedProfit: number;
   result: number;
   total: number;
+  received?: number;
   returns: { wallet: InvestmentRef; amount: number }[];
 };
 
@@ -44,6 +56,7 @@ export type InvestmentDocument = {
   date: string;
   profit: InvestmentValue;
   status: InvestmentStatus;
+  payouts?: InvestmentPayout[];
   completion?: InvestmentCompletion;
   createdAt: string;
   updatedAt: string;
@@ -54,6 +67,8 @@ export type InvestmentSummary = {
   invested: number;
   expectedProfit: number;
   total: number;
+  received: number;
+  pending: number;
   count: number;
   missingRates: string[];
 };

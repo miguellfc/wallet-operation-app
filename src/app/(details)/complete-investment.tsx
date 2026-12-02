@@ -29,7 +29,13 @@ import {
   walletChoices,
   type ReturnRow,
 } from '@/features/investments/completion-form';
-import { exceedsDecimals, investmentTotals, valueTooLarge } from '@/features/investments/investment-math';
+import {
+  exceedsDecimals,
+  investmentTotals,
+  payoutSums,
+  roundInvestment,
+  valueTooLarge,
+} from '@/features/investments/investment-math';
 import type { InvestmentValueType } from '@/features/investments/investment-types';
 import { completeInvestment, investmentErrorMessage, loadInvestment } from '@/features/investments/investments-api';
 import { convertAmount } from '@/features/operations/operation-form-api';
@@ -71,7 +77,7 @@ const CONNECTION_ERROR = 'No se pudo conectar con el servidor. Revisa tu conexi�
 
 const LOSS_ERROR = investmentErrorMessage(new ApiError(400, 'INVESTMENT_LOSS_EXCEEDS_AMOUNT'));
 
-const DATE_ERROR = investmentErrorMessage(new ApiError(400, 'INVESTMENT_DATE_INVALID'));
+const DATE_ERROR = 'La fecha de cierre no puede ser anterior al día de inicio.';
 
 const AMOUNT_TOO_LARGE = 'El importe es demasiado grande.';
 
@@ -217,30 +223,41 @@ export default function CompleteInvestmentScreen() {
   const variation = variationValue(variationType, variationText);
   const totals = investment ? investmentTotals(investment.amount, investment.profit, variation, decimals) : null;
   const total = totals?.total ?? 0;
+  const received = investment ? payoutSums(investment.payouts, decimals).received : 0;
+  const toReturn = roundInvestment(total - received, decimals);
   const sourceWallet =
     investment && wallets.some(item => item.id === investment.wallet.id) ? investment.wallet.id : undefined;
-  const rows = edited ?? initialReturns(total, decimals, sourceWallet);
-  const split = splitStatus(total, rows, decimals);
+  const rows = edited ?? initialReturns(toReturn, decimals, sourceWallet);
+  const split = splitStatus(toReturn, rows, decimals);
   const loss = total < 0;
+  const belowReceived = !loss && toReturn < 0;
   const variationTooLarge = !!variation && valueTooLarge(variation);
   const variationTooPrecise = !percent && !!variation && exceedsDecimals(variation.value, decimals);
   const closing = toUtcInstant(date);
   const beforeStart = !!investment && closesBeforeStart(closing, investment.date);
   const complete =
-    !!investment && !variationTooLarge && !loss && !variationTooPrecise && !beforeStart && split.ready;
+    !!investment &&
+    !variationTooLarge &&
+    !loss &&
+    !belowReceived &&
+    !variationTooPrecise &&
+    !beforeStart &&
+    split.ready;
   const warning = variationTooLarge
     ? percent
       ? PERCENT_TOO_LARGE
       : AMOUNT_TOO_LARGE
     : loss
       ? LOSS_ERROR
-      : variationTooPrecise || (total > 0 && split.tooPrecise)
-        ? `El importe tiene más decimales de los que admite ${code}.`
-        : total > 0 && split.tooLarge
-          ? AMOUNT_TOO_LARGE
-          : beforeStart
-            ? DATE_ERROR
-            : null;
+      : belowReceived
+        ? `El total no puede ser menor que lo que ya has cobrado: ${formatAmount(received, code)}.`
+        : variationTooPrecise || (toReturn > 0 && split.tooPrecise)
+          ? `El importe tiene más decimales de los que admite ${code}.`
+          : toReturn > 0 && split.tooLarge
+            ? AMOUNT_TOO_LARGE
+            : beforeStart
+              ? DATE_ERROR
+              : null;
   const chosenRow = rows.find(row => row.key === choosing);
 
   const changeRows = (change: (current: ReturnRow[]) => ReturnRow[]) => {
@@ -263,7 +280,7 @@ export default function CompleteInvestmentScreen() {
       await completeInvestment(investment._id, {
         ...(variation ? { variation } : {}),
         date: closing,
-        returns: completionReturns(total, rows),
+        returns: completionReturns(toReturn, rows),
       });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => null);
       openInvestment(investment._id);
@@ -278,7 +295,7 @@ export default function CompleteInvestmentScreen() {
     if (!complete || saving || submitting.current) return;
     showConfirm({
       title: 'Completar inversión',
-      message: completionConfirmMessage(total, code),
+      message: completionConfirmMessage(toReturn, code),
       confirmLabel: 'Completar',
       onConfirm: submit,
     });
@@ -345,16 +362,25 @@ export default function CompleteInvestmentScreen() {
                   strong
                 />
                 <DetailRow label="Total que vuelve" value={formatAmount(total, code)} strong />
+                {received > 0 && (
+                  <>
+                    <DetailRow label="Ya cobrado" value={formatAmount(received, code)} />
+                    <DetailRow label="Falta por volver" value={formatAmount(Math.max(0, toReturn), code)} strong />
+                  </>
+                )}
               </View>
-              {!loss && (
+              {!loss && !belowReceived && (
                 <Text style={styles.sectionTitle} accessibilityRole="header">
                   Reparto
                 </Text>
               )}
-              {total === 0 ? (
-                <Text style={styles.hint}>No hay dinero que repartir.</Text>
+              {toReturn === 0 ? (
+                <Text style={styles.hint}>
+                  {received > 0 ? 'Ya has cobrado todo el total.' : 'No hay dinero que repartir.'}
+                </Text>
               ) : (
-                !loss && (
+                !loss &&
+                !belowReceived && (
                   <>
                     {rows.map((row, index) => (
                       <SplitRow
