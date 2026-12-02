@@ -26,7 +26,8 @@ import {
 import { getDatabase } from './database';
 import { newId } from './ids';
 import { decimalsOf, notFound, roundHalfUp } from './money';
-import { requireProfile } from './profile';
+import { findProfile, profileOf, requireProfile } from './profile';
+import { dataChanged, runExclusive } from './queue';
 
 type RateRow = {
   id: string;
@@ -130,43 +131,73 @@ export async function createRate(currency: Currency, input: RateInput) {
   const [db, profile] = await Promise.all([getDatabase(), requireProfile()]);
   if ((await findRate(db, currency.code, profile.currency.code)) !== null) throw duplicateRate();
   const resolved = await resolveRate(input, currency.code, profile.currency.code);
-  return insertRate(db, currency, resolved, profile.currency.code);
+  return runExclusive(async turn => {
+    if ((await profileOf(turn)).currency.code !== profile.currency.code) throw dataChanged();
+    return insertRate(turn, currency, resolved, profile.currency.code);
+  });
 }
 
+async function findRateRow(db: SQLiteDatabase, id: string) {
+  return db.getFirstAsync<RateRow>(`SELECT ${RATE_COLUMNS} FROM exchange_rates WHERE id = ? AND deleted = 0`, [id]);
+}
+
+const sameRate = (current: RateRow | null, read: RateRow) =>
+  current !== null &&
+  current.target_currency === read.target_currency &&
+  current.mode === read.mode &&
+  current.source === read.source;
+
 export async function updateRate(id: string, changes: Partial<RateInput>) {
-  const db = await getDatabase();
-  const row = await db.getFirstAsync<RateRow>(`SELECT ${RATE_COLUMNS} FROM exchange_rates WHERE id = ? AND deleted = 0`, [
-    id,
-  ]);
+  const row = await findRateRow(await getDatabase(), id);
   if (!row) throw notFound();
   const mode = changes.mode ?? row.mode ?? 'MANUAL';
   if (mode === 'AUTO' && changes.exchangeRate !== undefined) throw new ApiError(400, 'AUTO_RATE_LOCKED');
 
-  let next: ResolvedRate = { exchangeRate: row.exchange_rate, mode: row.mode, source: row.source, syncedAt: row.synced_at };
+  let resolved: ResolvedRate | null = null;
   if (mode === 'AUTO' && (changes.mode !== undefined || changes.source !== undefined)) {
     const keep = row.mode === 'AUTO' ? (row.source ?? undefined) : undefined;
-    next = await resolveRate({ mode: 'AUTO', source: changes.source ?? keep }, row.currency_code, row.target_currency);
-  } else if (mode === 'MANUAL') {
-    next = { exchangeRate: changes.exchangeRate ?? row.exchange_rate, mode: 'MANUAL', source: null, syncedAt: null };
+    resolved = await resolveRate(
+      { mode: 'AUTO', source: changes.source ?? keep },
+      row.currency_code,
+      row.target_currency,
+    );
   }
 
-  // Any edit by the user clears the notice of a rate that went manual.
-  await db.runAsync(
-    `UPDATE exchange_rates SET exchange_rate = ?, mode = ?, source = ?, synced_at = ?, notice = NULL, updated_at = ?
-     WHERE id = ? AND deleted = 0`,
-    [next.exchangeRate, next.mode, next.source, next.syncedAt, new Date().toISOString(), id],
-  );
+  await runExclusive(async db => {
+    const current = await findRateRow(db, id);
+    if (!current || !sameRate(current, row)) throw dataChanged();
+
+    let next: ResolvedRate = {
+      exchangeRate: current.exchange_rate,
+      mode: current.mode,
+      source: current.source,
+      syncedAt: current.synced_at,
+    };
+    if (resolved) next = resolved;
+    else if (mode === 'MANUAL') {
+      const exchangeRate = changes.exchangeRate ?? current.exchange_rate;
+      next = { exchangeRate, mode: 'MANUAL', source: null, syncedAt: null };
+    }
+
+    // Any edit by the user clears the notice of a rate that went manual.
+    await db.runAsync(
+      `UPDATE exchange_rates SET exchange_rate = ?, mode = ?, source = ?, synced_at = ?, notice = NULL, updated_at = ?
+       WHERE id = ? AND deleted = 0`,
+      [next.exchangeRate, next.mode, next.source, next.syncedAt, new Date().toISOString(), id],
+    );
+  });
   return { _id: id };
 }
 
 export async function deleteRate(id: string) {
-  const db = await getDatabase();
   const now = new Date().toISOString();
-  const result = await db.runAsync(
-    'UPDATE exchange_rates SET deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ? AND deleted = 0',
-    [now, now, id],
-  );
-  if (result.changes === 0) throw notFound();
+  await runExclusive(async db => {
+    const result = await db.runAsync(
+      'UPDATE exchange_rates SET deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ? AND deleted = 0',
+      [now, now, id],
+    );
+    if (result.changes === 0) throw notFound();
+  });
 }
 
 export type Conversion = { amount: number; baseAmount: number; fromRate: number; toRate: number };
@@ -210,11 +241,12 @@ export async function loadSyncSettings(): Promise<SyncSettings> {
 }
 
 export async function setSyncInterval(interval: SyncInterval) {
-  const db = await getDatabase();
-  await db.runAsync(
-    `INSERT INTO rate_sync (id, interval_hours) VALUES (1, ?)
-     ON CONFLICT (id) DO UPDATE SET interval_hours = excluded.interval_hours`,
-    [interval],
+  await runExclusive(db =>
+    db.runAsync(
+      `INSERT INTO rate_sync (id, interval_hours) VALUES (1, ?)
+       ON CONFLICT (id) DO UPDATE SET interval_hours = excluded.interval_hours`,
+      [interval],
+    ),
   );
   return loadSyncSettings();
 }
@@ -238,12 +270,21 @@ export async function rateSources(code: string): Promise<SourceQuote[]> {
  */
 export async function syncRates(): Promise<SyncSummary> {
   const [db, credentials] = await Promise.all([getDatabase(), readRateCredentials()]);
+  const profile = await findProfile(db);
   const rows = await db.getAllAsync<RateRow>(`SELECT ${RATE_COLUMNS} FROM exchange_rates WHERE deleted = 0 AND mode = 'AUTO'`);
   const summary: SyncSummary = { updated: 0, manual: 0, failed: 0 };
   const now = new Date().toISOString();
 
+  const writeIfUnchanged = (row: RateRow, source: string, params: (string | number)[]) =>
+    runExclusive(async turn => {
+      if (!sameRate(await findRateRow(turn, row.id), row)) return false;
+      await turn.runAsync(source, params);
+      return true;
+    });
+
   const toManual = (row: RateRow) =>
-    db.runAsync(
+    writeIfUnchanged(
+      row,
       `UPDATE exchange_rates SET mode = 'MANUAL', source = NULL, notice = 'SOURCE_UNAVAILABLE', updated_at = ?
        WHERE id = ? AND mode = 'AUTO' AND deleted = 0`,
       [now, row.id],
@@ -251,32 +292,34 @@ export async function syncRates(): Promise<SyncSummary> {
 
   for (const row of rows) {
     if (!isSourceAvailable(row.source, row.currency_code, row.target_currency, credentials)) {
-      await toManual(row);
-      summary.manual++;
+      if (await toManual(row)) summary.manual++;
       continue;
     }
     try {
       const value = await readRate(row.source!, row.currency_code, row.target_currency, credentials);
       if (value === null) {
-        await toManual(row);
-        summary.manual++;
+        if (await toManual(row)) summary.manual++;
         continue;
       }
-      await db.runAsync(
+      const updated = await writeIfUnchanged(
+        row,
         `UPDATE exchange_rates SET exchange_rate = ?, synced_at = ?, updated_at = ? WHERE id = ? AND mode = 'AUTO' AND deleted = 0`,
         [value, now, now, row.id],
       );
-      summary.updated++;
+      if (updated) summary.updated++;
     } catch {
       summary.failed++;
     }
   }
 
-  await db.runAsync(
-    `INSERT INTO rate_sync (id, last_sync_at) VALUES (1, ?)
-     ON CONFLICT (id) DO UPDATE SET last_sync_at = excluded.last_sync_at`,
-    [now],
-  );
+  await runExclusive(async turn => {
+    if ((await findProfile(turn))?.currency.code !== profile?.currency.code) return;
+    await turn.runAsync(
+      `INSERT INTO rate_sync (id, last_sync_at) VALUES (1, ?)
+       ON CONFLICT (id) DO UPDATE SET last_sync_at = excluded.last_sync_at`,
+      [now],
+    );
+  });
   return summary;
 }
 

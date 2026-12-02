@@ -18,7 +18,8 @@ import {
 } from './next-execution';
 import { buildAmount, buildCategory, buildWallets, isCategoryType } from './operation-builders';
 import { insertOperation, OPERATION_COLUMNS, readOperationDraft, toOperation, type NewOperation } from './operations';
-import { readProfile, type LocalProfile } from './profile';
+import { findProfile, readProfile, type LocalProfile } from './profile';
+import { runExclusive } from './queue';
 
 export type RecurrencePayload = {
   recurrence: Frequency;
@@ -70,25 +71,25 @@ const endOf = (row: RecurrenceRow): ScheduleEnd => ({
 const flag = (value?: boolean) => (value === undefined ? null : value ? 1 : 0);
 
 export async function createLocalRecurrence(operationId: string, { recurrence, configuration }: RecurrencePayload) {
-  const db = await getDatabase();
-  const operation = await readOperationDraft(db, operationId);
-  if (!operation) throw notFound();
-  if (operation.debt) throw new ApiError(400, 'DEBT_OPERATION_NOT_RECURRENT');
-  if (operation.type === 'OPENING') throw new ApiError(400, 'OPENING_OPERATION_NOT_RECURRENT');
-
-  const end: ScheduleEnd = {
-    type: configuration.end.type as RecurrenceEnd,
-    times: configuration.end.times,
-    timesExecuted: 0,
-    until: configuration.end.until,
-  };
-  const startDate = toScheduleDay(operation.date).toDate();
-  const nextExecution = getNextExecution({ recurrence, startDate, configuration }, startDate);
-  const completed = isRecurrenceCompleted(end, nextExecution);
   const id = newId();
-  const now = new Date().toISOString();
+  await runExclusive(async db => {
+    const operation = await readOperationDraft(db, operationId);
+    if (!operation) throw notFound();
+    if (operation.debt) throw new ApiError(400, 'DEBT_OPERATION_NOT_RECURRENT');
+    if (operation.investment) throw new ApiError(400, 'INVESTMENT_OPERATION_NOT_RECURRENT');
+    if (operation.type === 'OPENING') throw new ApiError(400, 'OPENING_OPERATION_NOT_RECURRENT');
 
-  await db.withTransactionAsync(async () => {
+    const end: ScheduleEnd = {
+      type: configuration.end.type as RecurrenceEnd,
+      times: configuration.end.times,
+      timesExecuted: 0,
+      until: configuration.end.until,
+    };
+    const startDate = toScheduleDay(operation.date).toDate();
+    const nextExecution = getNextExecution({ recurrence, startDate, configuration }, startDate);
+    const completed = isRecurrenceCompleted(end, nextExecution);
+    const now = new Date().toISOString();
+
     await db.runAsync(
       `INSERT INTO recurrences (id, recurrence, delay, end_type, end_times, end_times_executed, end_until, days_of_week,
          same_month_day, last_month_day, start_date, last_execution, next_execution, completed, created_at, updated_at)
@@ -186,60 +187,56 @@ async function prepareCopy(db: SQLiteDatabase, template: NewOperation, date: Dat
   return operation;
 }
 
-async function processRecurrence(db: SQLiteDatabase, row: RecurrenceRow, now: Date, profile: LocalProfile) {
-  let next: Date | null = row.next_execution ? new Date(row.next_execution) : null;
-  if (!next || next > now) return 0;
+type CopyResult = { created: boolean; next: string | null };
 
-  const templateRow = await findTemplate(db, row.id);
+const STOP: CopyResult = { created: false, next: null };
+
+async function createCopy(db: SQLiteDatabase, id: string, expected: string, now: Date): Promise<CopyResult> {
+  const row = await db.getFirstAsync<RecurrenceRow>(
+    `SELECT ${RECURRENCE_COLUMNS} FROM recurrences WHERE id = ? AND deleted = 0 AND completed = 0`,
+    [id],
+  );
+  const scheduled = new Date(expected);
+  if (!row || row.next_execution !== expected || scheduled > now) return STOP;
+  const profile = await findProfile(db);
+  if (!profile) return STOP;
+
+  const templateRow = await findTemplate(db, id);
   const template = templateRow ? await readOperationDraft(db, templateRow.id) : null;
-  if (!template) {
-    await complete(db, row.id);
-    return 0;
+  const copy = template ? await prepareCopy(db, template, scheduled, profile) : null;
+  if (!copy) {
+    await complete(db, id);
+    return STOP;
   }
 
   const start = toScheduleDay(row.start_date);
-  const configuration = configurationOf(row);
-  let timesExecuted = row.end_times_executed;
-  let completed = false;
+  const following = NEXT_EXECUTION[row.recurrence](start, toScheduleDay(scheduled), configurationOf(row));
+  const executed = row.end_times_executed + 1;
+  const done = isRecurrenceCompleted({ ...endOf(row), timesExecuted: executed }, following.toDate());
+  const next = done ? null : following.toDate().toISOString();
+
+  const operationId = await insertOperation(db, copy);
+  await db.runAsync(
+    `UPDATE recurrences SET last_execution = ?, next_execution = ?, completed = ?, end_times_executed = ?, updated_at = ?
+     WHERE id = ?`,
+    [scheduled.toISOString(), next, done ? 1 : 0, executed, new Date().toISOString(), id],
+  );
+  await db.runAsync(
+    `INSERT INTO recurrence_operations (recurrence_id, operation_id, position)
+     VALUES (?, ?, (SELECT COUNT(*) FROM recurrence_operations WHERE recurrence_id = ?))`,
+    [id, operationId, id],
+  );
+  return { created: true, next };
+}
+
+async function processRecurrence(id: string, nextExecution: string, now: Date) {
+  let expected: string | null = nextExecution;
   let created = 0;
-
-  while (next && next <= now && !completed) {
-    const scheduled = next;
-    const following: Date = NEXT_EXECUTION[row.recurrence](start, toScheduleDay(scheduled), configuration).toDate();
-    const executed = timesExecuted + 1;
-    const done = isRecurrenceCompleted({ ...endOf(row), timesExecuted: executed }, following);
-
-    const copy = await prepareCopy(db, template, scheduled, profile);
-    if (!copy) {
-      await complete(db, row.id);
-      break;
-    }
-
-    await db.withTransactionAsync(async () => {
-      const operationId = await insertOperation(db, copy);
-      await db.runAsync(
-        `UPDATE recurrences SET last_execution = ?, next_execution = ?, completed = ?, end_times_executed = ?, updated_at = ?
-         WHERE id = ?`,
-        [
-          scheduled.toISOString(),
-          done ? null : following.toISOString(),
-          done ? 1 : 0,
-          executed,
-          new Date().toISOString(),
-          row.id,
-        ],
-      );
-      await db.runAsync(
-        `INSERT INTO recurrence_operations (recurrence_id, operation_id, position)
-         VALUES (?, ?, (SELECT COUNT(*) FROM recurrence_operations WHERE recurrence_id = ?))`,
-        [row.id, operationId, row.id],
-      );
-    });
-
-    next = following;
-    timesExecuted = executed;
-    completed = done;
-    created++;
+  while (expected) {
+    const current: string = expected;
+    const result = await runExclusive(db => createCopy(db, id, current, now));
+    if (result.created) created++;
+    expected = result.next;
   }
   return created;
 }
@@ -250,14 +247,14 @@ async function runDue(now: Date) {
   const profile = await readProfile();
   if (!profile) return 0;
   const db = await getDatabase();
-  const rows = await db.getAllAsync<RecurrenceRow>(
-    `SELECT ${RECURRENCE_COLUMNS} FROM recurrences
+  const rows = await db.getAllAsync<{ id: string; next_execution: string }>(
+    `SELECT id, next_execution FROM recurrences
      WHERE deleted = 0 AND completed = 0 AND next_execution IS NOT NULL AND next_execution <= ? ORDER BY id`,
     [now.toISOString()],
   );
   let created = 0;
   for (const row of rows) {
-    created += await processRecurrence(db, row, now, profile).catch(() => 0);
+    created += await processRecurrence(row.id, row.next_execution, now).catch(() => 0);
   }
   return created;
 }
@@ -321,43 +318,48 @@ export async function getLocalRecurrence(id: string): Promise<{ recurrence: Recu
 }
 
 export async function updateLocalRecurrence(id: string, { recurrence, configuration }: RecurrencePayload) {
-  const db = await getDatabase();
-  const row = await findRecurrenceRow(db, id);
-  const { end: requestedEnd, ...rest } = configuration;
-  const current = endOf(row);
-  const end: ScheduleEnd = {
-    ...current,
-    ...(requestedEnd.type ? { type: requestedEnd.type as RecurrenceEnd } : {}),
-    ...(requestedEnd.times !== undefined ? { times: requestedEnd.times } : {}),
-    ...(requestedEnd.until !== undefined ? { until: requestedEnd.until } : {}),
-  };
-  const merged: ScheduleConfiguration = { ...configurationOf(row), ...rest };
-  const nextExecution = getNextExecution({ recurrence, startDate: row.start_date, configuration: merged }, row.last_execution);
-  const completed = isRecurrenceCompleted(end, nextExecution);
-  await db.runAsync(
-    `UPDATE recurrences SET recurrence = ?, delay = ?, end_type = ?, end_times = ?, end_until = ?, days_of_week = ?,
-       same_month_day = ?, last_month_day = ?, next_execution = ?, completed = ?, updated_at = ? WHERE id = ?`,
-    [
-      recurrence,
-      merged.delay ?? 1,
-      end.type ?? 'FOREVER',
-      end.times ?? null,
-      end.until ? toScheduleDay(end.until).toISOString() : null,
-      merged.daysOfWeek ? JSON.stringify(merged.daysOfWeek) : null,
-      flag(merged.sameMonthDay),
-      flag(merged.lastMonthDay),
-      completed ? null : nextExecution.toISOString(),
-      completed ? 1 : 0,
-      new Date().toISOString(),
-      id,
-    ],
-  );
+  await runExclusive(async db => {
+    const row = await findRecurrenceRow(db, id);
+    const { end: requestedEnd, ...rest } = configuration;
+    const current = endOf(row);
+    const end: ScheduleEnd = {
+      ...current,
+      ...(requestedEnd.type ? { type: requestedEnd.type as RecurrenceEnd } : {}),
+      ...(requestedEnd.times !== undefined ? { times: requestedEnd.times } : {}),
+      ...(requestedEnd.until !== undefined ? { until: requestedEnd.until } : {}),
+    };
+    const merged: ScheduleConfiguration = { ...configurationOf(row), ...rest };
+    const nextExecution = getNextExecution(
+      { recurrence, startDate: row.start_date, configuration: merged },
+      row.last_execution,
+    );
+    const completed = isRecurrenceCompleted(end, nextExecution);
+    await db.runAsync(
+      `UPDATE recurrences SET recurrence = ?, delay = ?, end_type = ?, end_times = ?, end_until = ?, days_of_week = ?,
+         same_month_day = ?, last_month_day = ?, next_execution = ?, completed = ?, updated_at = ? WHERE id = ?`,
+      [
+        recurrence,
+        merged.delay ?? 1,
+        end.type ?? 'FOREVER',
+        end.times ?? null,
+        end.until ? toScheduleDay(end.until).toISOString() : null,
+        merged.daysOfWeek ? JSON.stringify(merged.daysOfWeek) : null,
+        flag(merged.sameMonthDay),
+        flag(merged.lastMonthDay),
+        completed ? null : nextExecution.toISOString(),
+        completed ? 1 : 0,
+        new Date().toISOString(),
+        id,
+      ],
+    );
+  });
   return { _id: id };
 }
 
 export async function deleteLocalRecurrence(id: string) {
-  const db = await getDatabase();
-  await findRecurrenceRow(db, id);
-  const now = new Date().toISOString();
-  await db.runAsync('UPDATE recurrences SET deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ?', [now, now, id]);
+  await runExclusive(async db => {
+    await findRecurrenceRow(db, id);
+    const now = new Date().toISOString();
+    await db.runAsync('UPDATE recurrences SET deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ?', [now, now, id]);
+  });
 }

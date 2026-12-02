@@ -24,6 +24,9 @@ const openWalletForm = () =>
 const openDebtForm = () =>
   router.navigate({ pathname: '/add-debt', params: { at: String(Date.now()) } } as Href);
 
+const openInvestmentForm = () =>
+  router.navigate({ pathname: '/add-investment', params: { at: String(Date.now()) } } as unknown as Href);
+
 const OPTIONS = [
   {
     label: 'Operaciones',
@@ -45,6 +48,13 @@ const OPTIONS = [
     width: 24,
     height: 24,
     onPress: openDebtForm,
+  },
+  {
+    label: 'Inversiones',
+    icon: require('@/assets/icons/add-investment.svg'),
+    width: 24,
+    height: 24,
+    onPress: openInvestmentForm,
   },
 ];
 

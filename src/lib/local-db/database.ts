@@ -1,6 +1,7 @@
 import { deleteDatabaseAsync, openDatabaseAsync, type SQLiteDatabase } from 'expo-sqlite';
 
 import { migrate } from './migrations';
+import { enqueue } from './turns';
 
 const DATABASE_NAME = 'cashen.db';
 
@@ -21,9 +22,11 @@ export function getDatabase() {
   return opening;
 }
 
-export async function deleteDatabase() {
-  const current = opening;
-  opening = null;
-  if (current) await (await current.catch(() => null))?.closeAsync();
-  await deleteDatabaseAsync(DATABASE_NAME);
+export function deleteDatabase() {
+  return enqueue(async () => {
+    const current = opening;
+    opening = null;
+    if (current) await (await current.catch(() => null))?.closeAsync();
+    await deleteDatabaseAsync(DATABASE_NAME);
+  });
 }

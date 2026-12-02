@@ -18,7 +18,7 @@ export type CategoryDetail = {
 
 /**
  * One category of the home breakdown: its total over the whole history and the operations it is made of, with the
- * same rule (income or expense of that type, no debt and no adjustment).
+ * same rule (income or expense of that type, no debt, no adjustment and no investment capital).
  */
 export async function loadCategoryDetail(id: string, type: OperationKind, size: number): Promise<CategoryDetail> {
   if (isLocal) {
@@ -41,7 +41,13 @@ export async function loadCategoryDetail(id: string, type: OperationKind, size: 
     authRequest<{ data: Operation[] }>('/operations/search', {
       method: 'POST',
       body: {
-        filters: { 'category.id': id, type, debt: null, adjustment: { $ne: true } },
+        filters: {
+          'category.id': id,
+          type,
+          debt: null,
+          adjustment: { $ne: true },
+          'investment.action': { $ne: 'CAPITAL' },
+        },
         sort: { date: -1 },
         size: size + 1,
       },

@@ -8,23 +8,36 @@ type SelectFieldProps = {
   label: string;
   value?: string;
   placeholder?: string;
+  disabled?: boolean;
+  hideLabel?: boolean;
   onPress: () => void;
 };
 
-export function SelectField({ label, value, placeholder, onPress }: SelectFieldProps) {
+export function SelectField({
+  label,
+  value,
+  placeholder,
+  disabled = false,
+  hideLabel = false,
+  onPress,
+}: SelectFieldProps) {
   return (
     <View style={styles.container}>
-      <Text style={styles.label}>{label}</Text>
+      {!hideLabel && <Text style={styles.label}>{label}</Text>}
       <PressableScale
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityValue={{ text: value ?? placeholder }}
+        accessibilityState={disabled ? { disabled } : undefined}
+        disabled={disabled}
         onPress={onPress}
-        style={({ pressed }) => [styles.field, pressed && styles.pressed]}>
+        style={({ pressed }) => [styles.field, pressed && styles.pressed, disabled && styles.disabled]}>
         <Text style={[styles.value, !value && styles.placeholder]} numberOfLines={1}>
           {value ?? placeholder}
         </Text>
-        <Image contentFit="contain" source={require('@/assets/icons/chevron-down.svg')} tintColor={colors.brand} style={styles.chevron} />
+        {!disabled && (
+          <Image contentFit="contain" source={require('@/assets/icons/chevron-down.svg')} tintColor={colors.brand} style={styles.chevron} />
+        )}
       </PressableScale>
     </View>
   );
@@ -44,6 +57,7 @@ const styles = themedStyles(() => ({
     gap: spacing.sm,
   },
   pressed: { opacity: 0.85 },
+  disabled: { opacity: 0.5 },
   value: { ...typography.bodyMedium, flex: 1, color: colors.textPrimary },
   placeholder: { color: colors.textMuted },
   chevron: { width: 11.5, height: 5.5, marginRight: 4 },

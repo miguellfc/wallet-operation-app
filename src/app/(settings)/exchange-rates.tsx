@@ -85,6 +85,8 @@ function saveErrorMessage(error: unknown) {
   if (sourceError) return sourceError;
   if (!(error instanceof ApiError)) return CONNECTION_ERROR;
   if (error.reference === 'CURRENCY_EXCHANGE_ALREADY_EXISTS') return 'Ya tienes una tasa para esa moneda.';
+  if (error.reference === 'LOCAL_DATA_CHANGED')
+    return 'Los datos han cambiado mientras se guardaba. Vuelve a intentarlo.';
   if (error.status === 404) return 'Esta tasa ya no existe.';
   return 'No se pudo guardar la tasa. Vuelve a intentarlo.';
 }

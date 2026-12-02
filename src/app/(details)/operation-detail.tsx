@@ -122,8 +122,14 @@ function detailRows(operation: Operation, feeExpense: Operation | null) {
     { label: 'Importe', value: formatAmount(amount, currency) },
     { label: 'Fecha', value: dateLabel(operation.date) },
     { label: 'Billetera', value: wallet?.name ?? '—' },
-    { label: 'Tipo', value: operation.debt ? `${TYPE_LABELS[operation.type]} · Préstamo` : TYPE_LABELS[operation.type] },
+    { label: 'Tipo', value: typeLabel(operation) },
   ];
+}
+
+function typeLabel(operation: Operation) {
+  if (operation.debt) return `${TYPE_LABELS[operation.type]} · Préstamo`;
+  if (operation.investment) return `${TYPE_LABELS[operation.type]} · Inversión`;
+  return TYPE_LABELS[operation.type];
 }
 
 export default function OperationDetailScreen() {
@@ -139,6 +145,7 @@ export default function OperationDetailScreen() {
   const current = data && data.operation._id === id ? data.operation : null;
   const opening = current?.type === 'OPENING';
   const feeOf = current?.feeOf;
+  const investmentId = current?.investment?.id;
   const debtOpening = current?.debt?.action === 'OPENING';
   const chip = current?.type === 'TRANSFER' ? 'Transferencia' : opening ? 'Saldo inicial' : (current?.category?.name ?? '');
   const accent = current ? categoryColor(current.category, typeColor(current.type)) : colors.brand;
@@ -159,6 +166,14 @@ export default function OperationDetailScreen() {
   const openTransfer = () => {
     if (!feeOf) return;
     router.navigate({ pathname: '/operation-detail', params: { id: feeOf, at: String(Date.now()) } } as Href);
+  };
+
+  const openInvestment = () => {
+    if (!investmentId) return;
+    router.navigate({
+      pathname: '/investment-detail',
+      params: { id: investmentId, at: String(Date.now()) },
+    } as unknown as Href);
   };
 
   const remove = () => {
@@ -248,6 +263,13 @@ export default function OperationDetailScreen() {
                   <View style={styles.feeNote}>
                     <Text style={styles.note}>Es la comisión de una transferencia: edítala desde la transferencia.</Text>
                     <Button label="Ver transferencia" variant="outline" onPress={openTransfer} />
+                  </View>
+                ) : investmentId ? (
+                  <View style={styles.feeNote}>
+                    <Text style={styles.note}>
+                      Esta operación es parte de una inversión y no se puede cambiar desde aquí.
+                    </Text>
+                    <Button label="Ver inversión" variant="outline" onPress={openInvestment} />
                   </View>
                 ) : (
                   <View style={styles.actions}>

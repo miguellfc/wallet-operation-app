@@ -173,6 +173,46 @@ const MIGRATIONS: Migration[] = [
   );
 `,
   },
+  {
+    version: 4,
+    sql: `
+  CREATE TABLE investments (
+    id TEXT PRIMARY KEY NOT NULL,
+    description TEXT NOT NULL,
+    amount REAL NOT NULL,
+    ${currencyColumns('currency')},
+    wallet_id TEXT NOT NULL REFERENCES wallets (id),
+    wallet_name TEXT NOT NULL,
+    date TEXT NOT NULL,
+    profit_type TEXT NOT NULL CHECK (profit_type IN ('PERCENT', 'FIXED')),
+    profit_value REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'COMPLETED')),
+    completion_date TEXT,
+    variation_type TEXT CHECK (variation_type IN ('PERCENT', 'FIXED')),
+    variation_value REAL,
+    expected_profit REAL,
+    result REAL,
+    total REAL,
+    ${auditColumns}
+  );
+
+  CREATE INDEX investments_status_date ON investments (deleted, status, date DESC);
+
+  CREATE TABLE investment_returns (
+    investment_id TEXT NOT NULL REFERENCES investments (id),
+    position INTEGER NOT NULL,
+    wallet_id TEXT NOT NULL REFERENCES wallets (id),
+    wallet_name TEXT NOT NULL,
+    amount REAL NOT NULL,
+    PRIMARY KEY (investment_id, position)
+  );
+
+  ALTER TABLE operations ADD COLUMN investment_id TEXT REFERENCES investments (id);
+  ALTER TABLE operations ADD COLUMN investment_action TEXT CHECK (investment_action IN ('CAPITAL', 'RESULT'));
+
+  CREATE INDEX operations_investment ON operations (investment_id);
+`,
+  },
 ];
 
 export async function migrate(db: SQLiteDatabase) {
