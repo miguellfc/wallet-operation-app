@@ -1,9 +1,11 @@
-import { useId, useState } from 'react';
-import { Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
+import { BlurTargetView } from 'expo-blur';
+import { useId, useRef, useState, type ComponentRef } from 'react';
+import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 import Svg, { Circle, Defs, G, Line, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 
 import { valuesKey } from '@/lib/motion';
 import { smoothAreaPath, smoothPath } from '@/components/statistics/smooth-path';
+import { ChartTooltip } from '@/components/ui/chart-tooltip';
 import { Grow } from '@/components/ui/grow';
 import { colors, themedStyles, typography } from '@/theme';
 
@@ -23,6 +25,8 @@ type LineChartProps = {
 
 export function LineChart({ values, labels, titles, color, format }: LineChartProps) {
   const id = useId();
+  // What the tooltip blurs behind it (Android only blurs the content of a BlurTargetView).
+  const blurTarget = useRef<ComponentRef<typeof View>>(null);
   const [width, setWidth] = useState(0);
   const [picked, setPicked] = useState<number | null>(null);
   const selected = picked !== null && picked < values.length ? picked : values.length - 1;
@@ -50,44 +54,46 @@ export function LineChart({ values, labels, titles, color, format }: LineChartPr
       <View style={styles.line} onLayout={(event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width)}>
         {width > 0 && marker && (
           <>
-            <Grow key={valuesKey(values)}>
-              <Svg width={width} height={LINE_HEIGHT}>
-                <Defs>
-                  <LinearGradient id={`${id}-area`} x1={0} y1={0} x2={0} y2={1}>
-                    <Stop offset={0} stopColor={color} stopOpacity={0.3} />
-                    <Stop offset={1} stopColor={color} stopOpacity={0} />
-                  </LinearGradient>
-                </Defs>
-                {guides.map((value, index) => (
-                  <Line
-                    key={index}
-                    x1={0}
-                    x2={width}
-                    y1={yAt(value)}
-                    y2={yAt(value)}
-                    stroke={colors.divider}
-                    strokeDasharray="4 4"
-                  />
-                ))}
-                <Path d={area} fill={`url(#${id}-area)`} />
-                <Path d={line} stroke={color} strokeWidth={3} fill="none" />
-                <Line x1={marker.x} x2={marker.x} y1={marker.y} y2={LINE_BOTTOM} stroke={colors.textMuted} strokeDasharray="4 4" />
-                <Circle cx={marker.x} cy={marker.y} r={8} fill={colors.bgApp} stroke={color} strokeWidth={3} />
-              </Svg>
-            </Grow>
-            {guides.map((value, index) => (
-              <Text key={index} style={[styles.guideLabel, { top: yAt(value) - 14 }]} pointerEvents="none">
-                {format(value)}
-              </Text>
-            ))}
-            <View style={[styles.tooltip, { left: tooltipLeft }]} pointerEvents="none">
+            <BlurTargetView ref={blurTarget} style={StyleSheet.absoluteFill}>
+              <Grow key={valuesKey(values)}>
+                <Svg width={width} height={LINE_HEIGHT}>
+                  <Defs>
+                    <LinearGradient id={`${id}-area`} x1={0} y1={0} x2={0} y2={1}>
+                      <Stop offset={0} stopColor={color} stopOpacity={0.3} />
+                      <Stop offset={1} stopColor={color} stopOpacity={0} />
+                    </LinearGradient>
+                  </Defs>
+                  {guides.map((value, index) => (
+                    <Line
+                      key={index}
+                      x1={0}
+                      x2={width}
+                      y1={yAt(value)}
+                      y2={yAt(value)}
+                      stroke={colors.divider}
+                      strokeDasharray="4 4"
+                    />
+                  ))}
+                  <Path d={area} fill={`url(#${id}-area)`} />
+                  <Path d={line} stroke={color} strokeWidth={3} fill="none" />
+                  <Line x1={marker.x} x2={marker.x} y1={marker.y} y2={LINE_BOTTOM} stroke={colors.textMuted} strokeDasharray="4 4" />
+                  <Circle cx={marker.x} cy={marker.y} r={8} fill={colors.bgApp} stroke={color} strokeWidth={3} />
+                </Svg>
+              </Grow>
+              {guides.map((value, index) => (
+                <Text key={index} style={[styles.guideLabel, { top: yAt(value) - 14 }]} pointerEvents="none">
+                  {format(value)}
+                </Text>
+              ))}
+            </BlurTargetView>
+            <ChartTooltip target={blurTarget} style={[styles.tooltip, { left: tooltipLeft }]}>
               <Text style={styles.tooltipTitle} numberOfLines={1}>
                 {titles[selected]}
               </Text>
               <Text style={styles.tooltipValue} numberOfLines={1}>
                 {format(values[selected])}
               </Text>
-            </View>
+            </ChartTooltip>
             <View style={styles.hitRow}>
               {values.map((value, index) => (
                 <Pressable
@@ -210,16 +216,7 @@ export function PairedBars({ items }: PairedBarsProps) {
 const styles = themedStyles(() => ({
   line: { height: LINE_HEIGHT },
   guideLabel: { ...typography.labelAxis, position: 'absolute', left: 0, color: colors.textMuted },
-  tooltip: {
-    position: 'absolute',
-    top: 0,
-    width: TOOLTIP_WIDTH,
-    borderRadius: 8,
-    backgroundColor: colors.tooltip,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    boxShadow: `0px 6px 20px 0px ${colors.shadowTooltip}`,
-  },
+  tooltip: { top: 0, width: TOOLTIP_WIDTH, paddingHorizontal: 10, paddingVertical: 6 },
   tooltipTitle: { ...typography.labelLegend, color: colors.textSecondary },
   tooltipValue: { ...typography.labelLegend, fontSize: 12, color: colors.textPrimary },
   hitRow: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, flexDirection: 'row' },
