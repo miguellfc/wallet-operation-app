@@ -3,8 +3,8 @@ import { authRequest } from '@/features/auth/auth-request';
 import type { CurrencyType } from '@/features/currencies/currency-api';
 import type { Operation } from '@/features/operations/operations-api';
 import { isLocal } from '@/lib/data-source';
-import { listOpenDebts } from '@/lib/local-db/debts';
-import { listLocalRecurrences } from '@/lib/local-db/recurrences';
+import { listOpenDebts, localDebtSummary } from '@/lib/local-db/debts';
+import { listLocalRecurrences, localRecurrenceSummary } from '@/lib/local-db/recurrences';
 import * as local from '@/lib/local-db/wallets';
 import { currencyDecimals } from '@/lib/format';
 
@@ -45,6 +45,24 @@ export type Recurrence = {
 
 export type RecurrenceItem = { recurrence: Recurrence; template?: Operation };
 
+export type SummaryTotal = { total: number; count: number };
+
+export type DebtSummary = {
+  currency: CurrencyRef;
+  balance: number;
+  lent: SummaryTotal;
+  borrowed: SummaryTotal;
+  missingRates: string[];
+};
+
+export type RecurrenceSummary = {
+  currency: CurrencyRef;
+  income: SummaryTotal;
+  expense: SummaryTotal;
+  net: number;
+  missingRates: string[];
+};
+
 export async function loadProfile() {
   return loadAccount();
 }
@@ -84,6 +102,16 @@ export async function loadDebts(): Promise<Debt[]> {
     body: { filters: { status: { $in: ['PENDING', 'PARTIAL'] } }, sort: { date: -1 }, size: PAGE_SIZE },
   });
   return page.data;
+}
+
+export async function loadDebtSummary(): Promise<DebtSummary> {
+  if (isLocal) return localDebtSummary();
+  return authRequest<DebtSummary>('/debts/summary');
+}
+
+export async function loadRecurrenceSummary(): Promise<RecurrenceSummary> {
+  if (isLocal) return localRecurrenceSummary();
+  return authRequest<RecurrenceSummary>('/recurrences/summary');
 }
 
 export async function loadRecurrences(): Promise<RecurrenceItem[]> {

@@ -3,6 +3,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import type { Currency } from '@/features/currencies/currency-api';
 import {
   amountTooLarge,
+  expectedProfit,
   investmentTotals,
   MAX_INVESTMENT_DESCRIPTION,
   MAX_INVESTMENT_RETURNS,
@@ -17,6 +18,7 @@ import type {
   InvestmentDocument,
   InvestmentReturn,
   InvestmentStatus,
+  InvestmentSummary,
   InvestmentValue,
   InvestmentValueType,
   NewInvestment,
@@ -40,6 +42,7 @@ import {
 } from './operations';
 import { profileOf, type LocalProfile } from './profile';
 import { runExclusive } from './queue';
+import { userConverter } from './summary';
 import { findWalletSnapshot } from './wallets';
 
 type InvestmentRow = {
@@ -229,6 +232,28 @@ export async function listOpenInvestments(): Promise<InvestmentDocument[]> {
     `SELECT ${INVESTMENT_COLUMNS} FROM investments WHERE deleted = 0 AND status = 'OPEN' ORDER BY date DESC, id DESC`,
   );
   return Promise.all(rows.map(row => toDocument(db, row)));
+}
+
+export async function localInvestmentSummary(): Promise<InvestmentSummary> {
+  const db = await getDatabase();
+  const [profile, investments] = await Promise.all([profileOf(db), listOpenInvestments()]);
+  const converter = userConverter(db, profile.currency);
+  let invested = 0;
+  let profit = 0;
+  for (const investment of investments) {
+    const code = investment.currency.code;
+    const expected = expectedProfit(investment.amount, investment.profit, decimalsOf(investment.currency));
+    invested += await converter.toUser(investment.amount, code);
+    profit += await converter.toUser(expected, code);
+  }
+  const totals = { invested: converter.round(invested), expectedProfit: converter.round(profit) };
+  return {
+    currency: profile.currency,
+    ...totals,
+    total: converter.round(totals.invested + totals.expectedProfit),
+    count: investments.length,
+    missingRates: converter.missingRates(),
+  };
 }
 
 export async function getInvestment(id: string): Promise<InvestmentDocument> {

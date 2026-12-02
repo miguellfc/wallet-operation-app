@@ -10,7 +10,7 @@ import type {
   NewDebt,
 } from '@/features/debts/debt-form-api';
 import type { OperationType } from '@/features/operations/operations-api';
-import type { Debt } from '@/features/wallets/wallets-api';
+import type { Debt, DebtSummary } from '@/features/wallets/wallets-api';
 import { ApiError } from '@/lib/api';
 
 import { findLoanCategory } from './categories';
@@ -30,6 +30,7 @@ import {
 } from './operations';
 import { profileOf, type LocalProfile } from './profile';
 import { runExclusive } from './queue';
+import { userConverter } from './summary';
 import { findWalletSnapshot } from './wallets';
 
 type LinkAction = 'OPENING' | DebtAction;
@@ -174,6 +175,26 @@ export async function listOpenDebts(): Promise<Debt[]> {
     ...(row.description ? { description: row.description } : {}),
     currency: { code: row.currency_code },
   }));
+}
+
+export async function localDebtSummary(): Promise<DebtSummary> {
+  const db = await getDatabase();
+  const [profile, debts] = await Promise.all([profileOf(db), listOpenDebts()]);
+  const converter = userConverter(db, profile.currency);
+  const sums = { LENT: { total: 0, count: 0 }, BORROWED: { total: 0, count: 0 } };
+  for (const debt of debts) {
+    sums[debt.type].total += await converter.toUser(debt.pending, debt.currency.code);
+    sums[debt.type].count += 1;
+  }
+  const lent = { total: converter.round(sums.LENT.total), count: sums.LENT.count };
+  const borrowed = { total: converter.round(sums.BORROWED.total), count: sums.BORROWED.count };
+  return {
+    currency: profile.currency,
+    balance: converter.round(lent.total - borrowed.total),
+    lent,
+    borrowed,
+    missingRates: converter.missingRates(),
+  };
 }
 
 export async function getDebt(id: string) {
