@@ -41,8 +41,8 @@ export function unlock() {
 }
 
 export async function resetLocalData() {
-  await clearPin();
   await deleteDatabase();
+  await clearPin();
   backgroundSince = null;
   set({ pinSet: false, locked: false });
   clearLocalProfile();

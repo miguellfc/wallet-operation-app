@@ -28,7 +28,8 @@ import {
   type NewOperation,
   type WalletSnapshot,
 } from './operations';
-import { requireProfile, type LocalProfile } from './profile';
+import { profileOf, type LocalProfile } from './profile';
+import { runExclusive } from './queue';
 import { findWalletSnapshot } from './wallets';
 
 type LinkAction = 'OPENING' | DebtAction;
@@ -209,9 +210,9 @@ export async function getDebtEditing(id: string): Promise<DebtEditing> {
 }
 
 export async function createDebt(input: NewDebt) {
-  const [db, profile] = await Promise.all([getDatabase(), requireProfile()]);
   const id = newId();
-  await db.withTransactionAsync(async () => {
+  await runExclusive(async db => {
+    const profile = await profileOf(db);
     const wallet = await findWalletSnapshot(db, input.wallet);
     const opening = await buildDebtOperation(db, profile, {
       type: OPERATION_TYPE_BY_ACTION[input.type].OPENING,
@@ -254,9 +255,8 @@ export async function addDebtOperation(
   id: string,
   input: { action: DebtAction; amount: number; wallet: string; date: string; description?: string },
 ) {
-  const [db, profile] = await Promise.all([getDatabase(), requireProfile()]);
-  let operationId = '';
-  await db.withTransactionAsync(async () => {
+  return runExclusive(async db => {
+    const profile = await profileOf(db);
     const debt = await findDebtRow(db, id);
     const wallet = await findWalletSnapshot(db, input.wallet);
     const debtAmount = await toDebtCurrency(db, input.amount, wallet.currency, currencyOf(debt), profile);
@@ -270,18 +270,17 @@ export async function addDebtOperation(
       description: input.description,
       link: { id, action: input.action, amount: debtAmount },
     });
-    operationId = await insertOperation(db, operation);
+    const operationId = await insertOperation(db, operation);
     if ((await recalculate(db, id)) < 0) throw exceeds();
+    return { _id: operationId };
   });
-  return { _id: operationId };
 }
 
 export async function updateDebt(
   id: string,
   changes: { person?: string; date?: string; color?: string; description?: string },
 ) {
-  const db = await getDatabase();
-  await db.withTransactionAsync(async () => {
+  await runExclusive(async db => {
     const debt = await findDebtRow(db, id);
     await db.runAsync(
       'UPDATE debts SET person = ?, date = ?, color = ?, description = ?, updated_at = ? WHERE id = ?',
@@ -315,8 +314,7 @@ async function removeDebtRows(db: SQLiteDatabase, id: string) {
 }
 
 export async function deleteDebt(id: string) {
-  const db = await getDatabase();
-  await db.withTransactionAsync(() => removeDebtRows(db, id));
+  await runExclusive(db => removeDebtRows(db, id));
 }
 
 export async function removeDebtOperation(db: SQLiteDatabase, operationId: string, link: NonNullable<NewOperation['debt']>) {

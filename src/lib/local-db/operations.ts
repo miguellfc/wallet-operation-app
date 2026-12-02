@@ -22,7 +22,10 @@ export type NewOperation = {
   adjustment?: boolean;
   fee?: OperationFee;
   feeOf?: string;
+  investment?: { id: string; action: InvestmentAction };
 };
+
+type InvestmentAction = 'CAPITAL' | 'RESULT';
 
 type OperationRow = {
   id: string;
@@ -52,13 +55,15 @@ type OperationRow = {
   fee_value: number | null;
   fee_operation_id: string | null;
   fee_of: string | null;
+  investment_id: string | null;
+  investment_action: InvestmentAction | null;
 };
 
 export const OPERATION_COLUMNS = `id, type, date, description,
   wallet_from_id, wallet_from_name, wallet_from_currency_code, amount_from_currency, amount_from_amount,
   wallet_to_id, wallet_to_name, wallet_to_currency_code, amount_to_currency, amount_to_amount,
   amount_user_currency, amount_user_amount, category_id, category_name, category_color, category_icon,
-  debt_id, debt_action, debt_amount, fee_type, fee_value, fee_operation_id, fee_of`;
+  debt_id, debt_action, debt_amount, fee_type, fee_value, fee_operation_id, fee_of, investment_id, investment_action`;
 
 const side = (id: string | null, name: string | null, code: string | null) =>
   id ? { id, name: name ?? '', ...(code ? { currency: { code } } : {}) } : undefined;
@@ -103,6 +108,9 @@ export function toOperation(row: OperationRow): Operation {
       ? { fee: toFee(row.fee_type, row.fee_value, row.fee_operation_id) }
       : {}),
     ...(row.fee_of ? { feeOf: row.fee_of } : {}),
+    ...(row.investment_id && row.investment_action
+      ? { investment: { id: row.investment_id, action: row.investment_action } }
+      : {}),
   };
 }
 
@@ -159,6 +167,8 @@ const WRITE_COLUMNS = [
   'fee_value',
   'fee_operation_id',
   'fee_of',
+  'investment_id',
+  'investment_action',
 ];
 
 const writeValues = (operation: NewOperation) => [
@@ -183,6 +193,8 @@ const writeValues = (operation: NewOperation) => [
   operation.fee?.value ?? null,
   operation.fee?.operation ?? null,
   operation.feeOf ?? null,
+  operation.investment?.id ?? null,
+  operation.investment?.action ?? null,
 ];
 
 export async function insertOperation(db: SQLiteDatabase, operation: NewOperation) {
@@ -237,6 +249,7 @@ export async function readOperationDraft(db: SQLiteDatabase, id: string) {
   if (!row) return null;
   const categoryId = text(row, 'category_id');
   const debtId = text(row, 'debt_id');
+  const investmentId = text(row, 'investment_id');
   const draft: NewOperation = {
     type: row.type as OperationType,
     date: String(row.date),
@@ -267,6 +280,9 @@ export async function readOperationDraft(db: SQLiteDatabase, id: string) {
     adjustment: row.adjustment === 1,
     fee: toFee(text(row, 'fee_type') ?? null, num(row, 'fee_value') ?? null, text(row, 'fee_operation_id') ?? null),
     feeOf: text(row, 'fee_of'),
+    investment: investmentId
+      ? { id: investmentId, action: text(row, 'investment_action') as InvestmentAction }
+      : undefined,
   };
   return draft;
 }
@@ -300,12 +316,13 @@ export async function rangeOperations(db: SQLiteDatabase, from: string, to: stri
 
 /**
  * The operations a category total is made of (the rule of the category totals: income or expense of that type, no
- * debt and no adjustment), newest first.
+ * debt, no adjustment and no investment CAPITAL), newest first.
  */
 export async function categoryOperations(db: SQLiteDatabase, categoryId: string, type: 'INCOME' | 'EXPENSE', limit: number) {
   const rows = await db.getAllAsync<OperationRow>(
     `SELECT ${OPERATION_COLUMNS} FROM operations
      WHERE deleted = 0 AND category_id = ? AND type = ? AND debt_id IS NULL AND adjustment = 0
+       AND (investment_action IS NULL OR investment_action <> 'CAPITAL')
      ORDER BY date DESC, id DESC LIMIT ?`,
     [categoryId, type, limit],
   );
@@ -318,7 +335,7 @@ export async function rangeIncomeExpense(db: SQLiteDatabase, from: string, to: s
             SUM(CASE WHEN type = 'EXPENSE' THEN amount_user_amount ELSE 0 END) AS expense
      FROM operations
      WHERE deleted = 0 AND type IN ('INCOME', 'EXPENSE') AND debt_id IS NULL AND adjustment = 0
-       AND date >= ? AND date <= ?`,
+       AND (investment_action IS NULL OR investment_action <> 'CAPITAL') AND date >= ? AND date <= ?`,
     [from, to],
   );
   return { income: row?.income ?? 0, expense: row?.expense ?? 0 };

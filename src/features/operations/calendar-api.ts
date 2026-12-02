@@ -16,9 +16,9 @@ export type CalendarMonth = {
 const EMPTY: Omit<CashFlowPeriod, 'period'> = { income: 0, expense: 0, net: 0 };
 
 /**
- * A month of the calendar, with the cash flow rule (income and expense, no transfers, debts or adjustments). Both the
- * days and the month total come from the cash flow series, so no sum is done in the app. Operations store the local
- * wall time as UTC, so the bounds are the local calendar written as UTC.
+ * A month of the calendar, with the cash flow rule (income and expense, no transfers, debts, adjustments or investment
+ * capital). Both the days and the month total come from the cash flow series, so no sum is done in the app. Operations
+ * store the local wall time as UTC, so the bounds are the local calendar written as UTC.
  */
 export async function loadCalendarMonth(year: number, month: number): Promise<CalendarMonth> {
   const range = {

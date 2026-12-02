@@ -7,6 +7,7 @@ import { HomeHeader } from '@/components/home/home-header';
 import { ScreenBackground } from '@/components/ui/screen-background';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { DebtsView } from '@/components/wallets/debts-view';
+import { InvestmentsView } from '@/components/wallets/investments-view';
 import { RecurrencesView } from '@/components/wallets/recurrences-view';
 import { WalletsView } from '@/components/wallets/wallets-view';
 import { loadProfile } from '@/features/wallets/wallets-api';
@@ -15,15 +16,16 @@ import { useApiData } from '@/lib/use-api-data';
 import { colors, layout, spacing, themedStyles } from '@/theme';
 import { useThemeName } from '@/features/theme/theme-store';
 
-type Section = 'WALLETS' | 'DEBTS' | 'RECURRENCES';
+type Section = 'WALLETS' | 'DEBTS' | 'INVESTMENTS' | 'RECURRENCES';
 
-const SECTIONS: { value: Section; label: string }[] = [
+const SECTIONS: { value: Section; label: string; shortLabel?: string }[] = [
   { value: 'WALLETS', label: 'Billeteras' },
   { value: 'DEBTS', label: 'Deudas' },
-  { value: 'RECURRENCES', label: 'Recurrentes' },
+  { value: 'INVESTMENTS', label: 'Inversiones' },
+  { value: 'RECURRENCES', label: 'Recurrentes', shortLabel: 'Recurr.' },
 ];
 
-const VIEWS = { WALLETS: WalletsView, DEBTS: DebtsView, RECURRENCES: RecurrencesView };
+const VIEWS = { WALLETS: WalletsView, DEBTS: DebtsView, INVESTMENTS: InvestmentsView, RECURRENCES: RecurrencesView };
 
 const WALLETS_REPLAY = { counts: false, charts: false };
 
@@ -59,6 +61,7 @@ export default function WalletsScreen() {
         onChange={setSection}
         activeColor={colors.brand}
         compact
+        fit
       />
     </View>
   );

@@ -93,7 +93,8 @@ async function incomeExpenseRows(db: SQLiteDatabase, ranges: Range[]) {
     `SELECT id, type, date, description, amount_user_amount AS amount,
             category_id, category_name, category_color, category_icon
      FROM operations
-     WHERE deleted = 0 AND type IN ('INCOME', 'EXPENSE') AND debt_id IS NULL AND adjustment = 0 AND (${conditions})
+     WHERE deleted = 0 AND type IN ('INCOME', 'EXPENSE') AND debt_id IS NULL AND adjustment = 0
+       AND (investment_action IS NULL OR investment_action <> 'CAPITAL') AND (${conditions})
      ORDER BY date DESC, id DESC`,
     ranges.flatMap(range => [range.from ?? null, range.from ?? null, range.to]),
   );

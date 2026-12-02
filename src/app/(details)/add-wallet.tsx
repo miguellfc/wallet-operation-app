@@ -61,6 +61,8 @@ function saveErrorMessage(error: unknown, currency: string) {
   if (sourceError) return sourceError;
   if (!(error instanceof ApiError)) return 'No se pudo conectar con el servidor. Revisa tu conexión y vuelve a intentarlo.';
   if (error.reference === 'EXCHANGE_RATE_REQUIRED') return `Falta la tasa de cambio de ${currency}.`;
+  if (error.reference === 'LOCAL_DATA_CHANGED')
+    return 'Los datos han cambiado mientras se guardaba. Vuelve a intentarlo.';
   if (error.reference === 'WALLET_HAS_OPERATIONS')
     return 'No puedes cambiar la moneda: la billetera ya tiene operaciones.';
   if (error.reference === 'AMOUNT_DECIMALS_EXCEEDED')
