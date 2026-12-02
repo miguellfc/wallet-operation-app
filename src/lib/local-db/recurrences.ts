@@ -2,7 +2,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type { Operation } from '@/features/operations/operations-api';
 import type { Frequency, RecurrenceDocument, RecurrenceEnd } from '@/features/operations/recurrence-form-api';
-import type { RecurrenceItem } from '@/features/wallets/wallets-api';
+import type { RecurrenceItem, RecurrenceSummary } from '@/features/wallets/wallets-api';
 import { ApiError } from '@/lib/api';
 
 import { getDatabase } from './database';
@@ -18,8 +18,9 @@ import {
 } from './next-execution';
 import { buildAmount, buildCategory, buildWallets, isCategoryType } from './operation-builders';
 import { insertOperation, OPERATION_COLUMNS, readOperationDraft, toOperation, type NewOperation } from './operations';
-import { findProfile, readProfile, type LocalProfile } from './profile';
+import { findProfile, profileOf, readProfile, type LocalProfile } from './profile';
 import { runExclusive } from './queue';
+import { userConverter } from './summary';
 
 export type RecurrencePayload = {
   recurrence: Frequency;
@@ -144,6 +145,44 @@ export async function listLocalRecurrences(): Promise<RecurrenceItem[]> {
       };
     }),
   );
+}
+
+const timesPerMonth = (row: Pick<RecurrenceRow, 'recurrence' | 'delay' | 'days_of_week'>) => {
+  const delay = Math.max(row.delay || 1, 1);
+  const days = Math.max(row.days_of_week ? (JSON.parse(row.days_of_week) as number[]).length : 0, 1);
+  if (row.recurrence === 'DAILY') return 365 / 12 / delay;
+  if (row.recurrence === 'WEEKLY') return (days * 52) / 12 / delay;
+  if (row.recurrence === 'YEARLY') return 1 / (12 * delay);
+  return 1 / delay;
+};
+
+export async function localRecurrenceSummary(): Promise<RecurrenceSummary> {
+  const db = await getDatabase();
+  const profile = await profileOf(db);
+  const rows = await db.getAllAsync<Pick<RecurrenceRow, 'id' | 'recurrence' | 'delay' | 'days_of_week'>>(
+    'SELECT id, recurrence, delay, days_of_week FROM recurrences WHERE deleted = 0 AND completed = 0',
+  );
+  const converter = userConverter(db, profile.currency);
+  const sums = { INCOME: { total: 0, count: 0 }, EXPENSE: { total: 0, count: 0 } };
+  for (const row of rows) {
+    const template = await findTemplate(db, row.id);
+    if (!template) continue;
+    const operation = toOperation(template);
+    if (operation.type !== 'INCOME' && operation.type !== 'EXPENSE') continue;
+    const side = operation.type === 'INCOME' ? operation.amount.to : operation.amount.from;
+    if (!side) continue;
+    sums[operation.type].total += await converter.toUser(side.amount * timesPerMonth(row), side.currency);
+    sums[operation.type].count += 1;
+  }
+  const income = { total: converter.round(sums.INCOME.total), count: sums.INCOME.count };
+  const expense = { total: converter.round(sums.EXPENSE.total), count: sums.EXPENSE.count };
+  return {
+    currency: profile.currency,
+    income,
+    expense,
+    net: converter.round(income.total - expense.total),
+    missingRates: converter.missingRates(),
+  };
 }
 
 async function findTemplate(db: SQLiteDatabase, recurrenceId: string) {

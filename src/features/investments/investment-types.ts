@@ -48,3 +48,12 @@ export type InvestmentDocument = {
   createdAt: string;
   updatedAt: string;
 };
+
+export type InvestmentSummary = {
+  currency: { code: string };
+  invested: number;
+  expectedProfit: number;
+  total: number;
+  count: number;
+  missingRates: string[];
+};

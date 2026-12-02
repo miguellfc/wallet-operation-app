@@ -5,20 +5,28 @@ import { BrandGradient } from '@/components/ui/brand-gradient';
 import { AmountText, amountText, type Amount } from '@/components/ui/count-up';
 import { colors, fonts, themedStyles, typography } from '@/theme';
 
-export function BalanceCard({ amount }: { amount: Amount }) {
+type BalanceCardProps = { amount: Amount; label?: string; note?: string };
+
+export function BalanceCard({ amount, label = 'Balance', note }: BalanceCardProps) {
+  const description = `${label} ${amountText(amount)}${note ? `, ${note}` : ''}`;
   return (
-    <View style={styles.card} accessible accessibilityRole="summary" accessibilityLabel={`Balance ${amountText(amount)}`}>
+    <View style={styles.card} accessible accessibilityRole="summary" accessibilityLabel={description}>
       <BrandGradient radius={32} />
       <View style={styles.badge}>
         <Image contentFit="contain" source={require('@/assets/icons/card-badge.svg')} style={StyleSheet.absoluteFill} />
         <Image contentFit="contain" source={require('@/assets/icons/card-badge-icon.svg')} style={styles.badgeIcon} />
       </View>
       <Text style={styles.label} maxFontSizeMultiplier={1.4}>
-        Balance
+        {label}
       </Text>
       <Text style={styles.amount} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.3}>
         <AmountText amount={amount} />
       </Text>
+      {note && (
+        <Text style={styles.note} maxFontSizeMultiplier={1.4}>
+          {note}
+        </Text>
+      )}
     </View>
   );
 }
@@ -45,4 +53,5 @@ const styles = themedStyles(() => ({
     color: colors.textOnBrand,
   },
   amount: { ...typography.displayAmount, color: colors.textOnBrand, marginTop: 4 },
+  note: { ...typography.caption, color: colors.textOnBrand, opacity: 0.72, marginTop: 2 },
 }));

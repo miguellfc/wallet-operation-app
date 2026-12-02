@@ -7,6 +7,7 @@ import type {
   InvestmentChanges,
   InvestmentCompletionInput,
   InvestmentDocument,
+  InvestmentSummary,
   NewInvestment,
 } from './investment-types';
 
@@ -40,6 +41,11 @@ export async function loadInvestments(): Promise<InvestmentDocument[]> {
     investments.push(...result.data);
     if (result.data.length < PAGE_SIZE || investments.length >= result.total) return investments;
   }
+}
+
+export async function loadInvestmentSummary(): Promise<InvestmentSummary> {
+  if (isLocal) return local.localInvestmentSummary();
+  return authRequest<InvestmentSummary>('/investments/summary');
 }
 
 export async function loadInvestment(id: string) {
