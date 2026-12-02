@@ -45,6 +45,7 @@ export function SplitSummaryCard({ currencyCode, label, value, note, missingRate
 
   return (
     <View style={styles.card} accessible accessibilityRole="summary" accessibilityLabel={description}>
+      <Image contentFit="contain" source={require('@/assets/icons/logo.svg')} style={styles.badge} />
       <Text style={styles.label} maxFontSizeMultiplier={1.4}>
         {label}
       </Text>
@@ -116,8 +117,10 @@ const styles = themedStyles(() => ({
     paddingTop: 21,
     paddingBottom: 19,
   },
-  label: { ...typography.labelOverline, color: colors.textSecondary },
-  amount: { ...typography.displayAmount, color: colors.textStrong, marginTop: 4 },
+  // The same logo as the operations card (DayBalanceCard), in the same corner.
+  badge: { position: 'absolute', top: 19, right: 15, width: 78, height: 49.74 },
+  label: { ...typography.labelOverline, color: colors.textSecondary, marginRight: 70 },
+  amount: { ...typography.displayAmount, color: colors.textStrong, marginTop: 4, marginRight: 70 },
   bar: {
     flexDirection: 'row',
     height: 8,

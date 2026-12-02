@@ -2973,6 +2973,11 @@ expo-asset@~58.0.21:
     "@expo/image-utils" "^0.12.7"
     expo-constants "~58.0.16"
 
+expo-blur@~58.0.6:
+  version "58.0.6"
+  resolved "https://nexus.dofleinisoftware.com/repository/npm/expo-blur/-/expo-blur-58.0.6.tgz#107ca3a55f0c8cb2456ddff09edd5e52b62e3081"
+  integrity sha512-gjcw+pBi/15Qy9L0vD6n+KbEbutz6owvrjbYr+74kSaNgj0DEf2qJ7cEU3EJ8/f8KcZss0/7sUWWO9FtBEg+Wg==
+
 expo-constants@~58.0.16:
   version "58.0.16"
   resolved "https://nexus.dofleinisoftware.com/repository/npm/expo-constants/-/expo-constants-58.0.16.tgz#8a9a3290752dda7fec501f3e5c1bb752e9a72aa9"

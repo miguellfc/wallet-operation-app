@@ -5,6 +5,7 @@ import { SvgXml } from 'react-native-svg';
 
 import { BackHeader } from '@/components/settings/back-header';
 import { Button } from '@/components/ui/button';
+import { MarkdownText } from '@/components/ui/markdown-text';
 import { ScreenBackground } from '@/components/ui/screen-background';
 import { Bone, Skeleton, SkeletonCard } from '@/components/ui/skeleton';
 import { Stagger } from '@/components/ui/stagger';
@@ -72,7 +73,7 @@ function AvailableRelease({ release }: { release: Release }) {
       <Text style={styles.cardTitle}>Versión {release.version} disponible</Text>
       {release.apkUrl ? (
         <>
-          {release.notes.length > 0 && <Text style={styles.notes}>{release.notes}</Text>}
+          {release.notes.length > 0 && <MarkdownText source={release.notes} style={styles.notes} />}
           {release.size > 0 && <Text style={styles.caption}>Tamaño: {formatSize(release.size)}</Text>}
           <Button label={isAndroid ? 'Descargar e instalar' : 'Descargar APK'} loading={busy} onPress={install} />
           {busy && (
