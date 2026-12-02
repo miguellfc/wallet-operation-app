@@ -4,10 +4,13 @@ import type { Currency } from '@/features/currencies/currency-api';
 import {
   amountTooLarge,
   expectedProfit,
+  expectedTotal,
   investmentTotals,
   MAX_INVESTMENT_DESCRIPTION,
   MAX_INVESTMENT_RETURNS,
+  payoutSums,
   remainingToReturn,
+  splitPayout,
   splitReturns,
   valueTooLarge,
 } from '@/features/investments/investment-math';
@@ -16,12 +19,14 @@ import type {
   InvestmentCompletion,
   InvestmentCompletionInput,
   InvestmentDocument,
+  InvestmentPayout,
   InvestmentReturn,
   InvestmentStatus,
   InvestmentSummary,
   InvestmentValue,
   InvestmentValueType,
   NewInvestment,
+  NewInvestmentPayout,
 } from '@/features/investments/investment-types';
 import { ApiError } from '@/lib/api';
 
@@ -34,7 +39,6 @@ import { assertSufficientBalance, buildAmount } from './operation-builders';
 import {
   insertOperation,
   readOperationDraft,
-  softDeleteOperation,
   writeOperation,
   type CategorySnapshot,
   type NewOperation,
@@ -65,15 +69,27 @@ type InvestmentRow = {
   expected_profit: number | null;
   result: number | null;
   total: number | null;
+  received: number | null;
   created_at: string;
   updated_at: string;
 };
 
 type ReturnRow = { wallet_id: string; wallet_name: string; amount: number };
 
+type PayoutRow = {
+  id: string;
+  position: number;
+  date: string;
+  wallet_id: string;
+  wallet_name: string;
+  amount: number;
+  capital: number;
+  result: number;
+};
+
 const INVESTMENT_COLUMNS = `id, description, amount, currency_code, currency_name, currency_symbol, currency_type,
   wallet_id, wallet_name, date, profit_type, profit_value, status, completion_date, variation_type, variation_value,
-  expected_profit, result, total, created_at, updated_at`;
+  expected_profit, result, total, received, created_at, updated_at`;
 
 const VALUE_TYPES: InvestmentValueType[] = ['PERCENT', 'FIXED'];
 
@@ -105,11 +121,29 @@ async function completionOf(db: SQLiteDatabase, row: InvestmentRow): Promise<Inv
     expectedProfit,
     result,
     total,
+    ...(row.received ? { received: row.received } : {}),
     returns: returns.map(item => ({ wallet: { id: item.wallet_id, name: item.wallet_name }, amount: item.amount })),
   };
 }
 
+async function payoutsOf(db: SQLiteDatabase, investmentId: string): Promise<InvestmentPayout[]> {
+  const rows = await db.getAllAsync<PayoutRow>(
+    `SELECT id, position, date, wallet_id, wallet_name, amount, capital, result
+     FROM investment_payouts WHERE investment_id = ? ORDER BY position`,
+    [investmentId],
+  );
+  return rows.map(row => ({
+    _id: row.id,
+    date: row.date,
+    wallet: { id: row.wallet_id, name: row.wallet_name },
+    amount: row.amount,
+    capital: row.capital,
+    result: row.result,
+  }));
+}
+
 async function toDocument(db: SQLiteDatabase, row: InvestmentRow): Promise<InvestmentDocument> {
+  const payouts = await payoutsOf(db, row.id);
   return {
     _id: row.id,
     description: row.description,
@@ -119,6 +153,7 @@ async function toDocument(db: SQLiteDatabase, row: InvestmentRow): Promise<Inves
     date: row.date,
     profit: profitOf(row),
     status: row.status,
+    ...(payouts.length ? { payouts } : {}),
     ...(row.status === 'COMPLETED' ? { completion: await completionOf(db, row) } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -240,17 +275,26 @@ export async function localInvestmentSummary(): Promise<InvestmentSummary> {
   const converter = userConverter(db, profile.currency);
   let invested = 0;
   let profit = 0;
+  let received = 0;
   for (const investment of investments) {
     const code = investment.currency.code;
-    const expected = expectedProfit(investment.amount, investment.profit, decimalsOf(investment.currency));
+    const decimals = decimalsOf(investment.currency);
+    const expected = expectedProfit(investment.amount, investment.profit, decimals);
     invested += await converter.toUser(investment.amount, code);
     profit += await converter.toUser(expected, code);
+    received += await converter.toUser(payoutSums(investment.payouts, decimals).received, code);
   }
-  const totals = { invested: converter.round(invested), expectedProfit: converter.round(profit) };
+  const totals = {
+    invested: converter.round(invested),
+    expectedProfit: converter.round(profit),
+    received: converter.round(received),
+  };
+  const total = converter.round(totals.invested + totals.expectedProfit);
   return {
     currency: profile.currency,
     ...totals,
-    total: converter.round(totals.invested + totals.expectedProfit),
+    total,
+    pending: converter.round(total - totals.received),
     count: investments.length,
     missingRates: converter.missingRates(),
   };
@@ -312,6 +356,7 @@ export async function updateInvestment(id: string, changes: InvestmentChanges): 
     const amountChanged = given.amount !== undefined && given.amount !== current.amount;
     const walletChanged = given.wallet !== undefined && given.wallet !== current.wallet_id;
     const moneyChanged = amountChanged || walletChanged;
+    await assertPayoutsAllowChange(db, current, given, moneyChanged);
 
     let wallet: WalletSnapshot | undefined;
     if (moneyChanged) {
@@ -376,14 +421,39 @@ export async function deleteInvestment(id: string): Promise<void> {
   await runExclusive(async db => {
     const current = await findOpenRow(db, id);
     await findSourceWallet(db, current);
-    const capital = await findCapital(db, id);
+    await findCapital(db, id);
     const now = new Date().toISOString();
     await db.runAsync(
       'UPDATE investments SET deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ? AND deleted = 0',
       [now, now, id],
     );
-    await softDeleteOperation(db, capital.id);
+    await db.runAsync(
+      'UPDATE operations SET deleted = 1, deleted_at = ?, updated_at = ? WHERE investment_id = ? AND deleted = 0',
+      [now, now, id],
+    );
   });
+}
+
+async function assertPayoutsAllowChange(
+  db: SQLiteDatabase,
+  current: InvestmentRow,
+  given: InvestmentChanges,
+  moneyChanged: boolean,
+) {
+  const payouts = await payoutsOf(db, current.id);
+  if (!payouts.length) return;
+  if (moneyChanged) throw new ApiError(409, 'INVESTMENT_HAS_PAYOUTS');
+  if (given.date) {
+    const firstDay = payouts.map(payout => isoDay(payout.date)).sort()[0];
+    if (isoDay(given.date) > firstDay) throw new ApiError(400, 'INVESTMENT_DATE_INVALID');
+  }
+  if (given.profit) {
+    const decimals = decimalsOf(currencyOf(current));
+    const { received } = payoutSums(payouts, decimals);
+    if (received > expectedTotal(current.amount, given.profit, decimals)) {
+      throw new ApiError(400, 'INVESTMENT_PAYOUT_EXCEEDS_TOTAL');
+    }
+  }
 }
 
 type InvestmentAction = NonNullable<NewOperation['investment']>['action'];
@@ -394,6 +464,7 @@ type CompletionContext = {
   date: string;
   profile: LocalProfile;
   income: CategorySnapshot;
+  payout?: string;
 };
 
 const isoDay = (date: string) => new Date(date).toISOString().slice(0, 10);
@@ -425,7 +496,7 @@ async function investmentCategory(db: SQLiteDatabase, type: 'INCOME' | 'EXPENSE'
 
 const linkedTo = (context: CompletionContext, operation: NewOperation, action: InvestmentAction): NewOperation => ({
   ...operation,
-  investment: { id: context.investment.id, action },
+  investment: { id: context.investment.id, action, ...(context.payout ? { payout: context.payout } : {}) },
 });
 
 async function walletAmount(context: CompletionContext, wallet: WalletSnapshot, amount: number) {
@@ -519,7 +590,10 @@ export async function completeInvestment(id: string, input: InvestmentCompletion
     const amounts = completion.returns.map(item => item.amount);
     const totals = investmentTotals(investment.amount, profitOf(investment), variation, decimals);
     if (totals.total < 0) throw new ApiError(400, 'INVESTMENT_LOSS_EXCEEDS_AMOUNT');
-    if (remainingToReturn(totals.total, amounts, decimals) !== 0) {
+    const { received, capitalReceived } = payoutSums(await payoutsOf(db, id), decimals);
+    if (totals.total < received) throw new ApiError(400, 'INVESTMENT_TOTAL_BELOW_RECEIVED');
+    const remaining = roundHalfUp(totals.total - received, decimals);
+    if (remainingToReturn(remaining, amounts, decimals) !== 0) {
       throw new ApiError(400, 'INVESTMENT_RETURN_MISMATCH');
     }
 
@@ -533,7 +607,7 @@ export async function completeInvestment(id: string, input: InvestmentCompletion
       profile: await profileOf(db),
       income: await investmentCategory(db, 'INCOME'),
     };
-    const splits = splitReturns(investment.amount, totals.total, amounts, decimals);
+    const splits = splitReturns(investment.amount, totals.total, amounts, decimals, capitalReceived);
     const operations: NewOperation[] = [];
     for (const [index, wallet] of wallets.entries()) {
       operations.push(...(await prepareReturn(context, wallet, amounts[index], splits[index])));
@@ -550,7 +624,7 @@ export async function completeInvestment(id: string, input: InvestmentCompletion
     }
     await db.runAsync(
       `UPDATE investments SET status = 'COMPLETED', completion_date = ?, variation_type = ?, variation_value = ?,
-         expected_profit = ?, result = ?, total = ?, updated_at = ?
+         expected_profit = ?, result = ?, total = ?, received = ?, updated_at = ?
        WHERE id = ?`,
       [
         date,
@@ -559,10 +633,79 @@ export async function completeInvestment(id: string, input: InvestmentCompletion
         totals.expectedProfit,
         totals.result,
         totals.total,
+        received > 0 ? received : null,
         new Date().toISOString(),
         id,
       ],
     );
+    return toDocument(db, await findInvestmentRow(db, id));
+  });
+}
+
+function validPayout(input: NewInvestmentPayout) {
+  const { wallet, amount, date } = input ?? {};
+  assertWalletId(wallet);
+  assertAmount(amount);
+  if (date != null) assertDate(date);
+  return { wallet: wallet as string, amount: amount as number, date: date ?? null };
+}
+
+export async function addInvestmentPayout(id: string, input: NewInvestmentPayout): Promise<InvestmentDocument> {
+  const payout = validPayout(input);
+  return runExclusive(async db => {
+    const investment = await findOpenRow(db, id);
+    const date = payout.date ?? new Date().toISOString();
+    if (isoDay(date) < isoDay(investment.date)) throw new ApiError(400, 'INVESTMENT_DATE_INVALID');
+    const currency = currencyOf(investment);
+    assertAmountDecimals(payout.amount, currency);
+
+    const decimals = decimalsOf(currency);
+    const payouts = await payoutsOf(db, id);
+    const { received, capitalReceived } = payoutSums(payouts, decimals);
+    const after = roundHalfUp(received + payout.amount, decimals);
+    if (after > expectedTotal(investment.amount, profitOf(investment), decimals)) {
+      throw new ApiError(400, 'INVESTMENT_PAYOUT_EXCEEDS_TOTAL');
+    }
+
+    const wallet = await findWalletSnapshot(db, payout.wallet);
+    const payoutId = newId();
+    const context: CompletionContext = {
+      db,
+      investment,
+      date,
+      profile: await profileOf(db),
+      income: await investmentCategory(db, 'INCOME'),
+      payout: payoutId,
+    };
+    const split = splitPayout(investment.amount, capitalReceived, payout.amount, decimals);
+    const operations = await prepareReturn(context, wallet, payout.amount, split);
+
+    for (const operation of operations) await insertOperation(db, operation);
+    await db.runAsync(
+      `INSERT INTO investment_payouts (id, investment_id, position, date, wallet_id, wallet_name, amount, capital, result)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [payoutId, id, payouts.length, date, wallet.id, wallet.name, payout.amount, split.capital, split.result],
+    );
+    await db.runAsync('UPDATE investments SET updated_at = ? WHERE id = ?', [new Date().toISOString(), id]);
+    return toDocument(db, await findInvestmentRow(db, id));
+  });
+}
+
+export async function deleteInvestmentPayout(id: string, payoutId: string): Promise<InvestmentDocument> {
+  return runExclusive(async db => {
+    await findOpenRow(db, id);
+    const payouts = await payoutsOf(db, id);
+    const index = payouts.findIndex(payout => payout._id === payoutId);
+    if (index < 0) throw notFound();
+    if (index !== payouts.length - 1) throw new ApiError(400, 'INVESTMENT_PAYOUT_NOT_LAST');
+    const now = new Date().toISOString();
+    await db.runAsync(
+      `UPDATE operations SET deleted = 1, deleted_at = ?, updated_at = ?
+       WHERE investment_id = ? AND investment_payout = ? AND deleted = 0`,
+      [now, now, id, payoutId],
+    );
+    await db.runAsync('DELETE FROM investment_payouts WHERE id = ?', [payoutId]);
+    await db.runAsync('UPDATE investments SET updated_at = ? WHERE id = ?', [now, id]);
     return toDocument(db, await findInvestmentRow(db, id));
   });
 }

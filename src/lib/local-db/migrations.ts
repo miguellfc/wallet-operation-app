@@ -213,6 +213,27 @@ const MIGRATIONS: Migration[] = [
   CREATE INDEX operations_investment ON operations (investment_id);
 `,
   },
+  {
+    version: 5,
+    sql: `
+  CREATE TABLE investment_payouts (
+    id TEXT PRIMARY KEY NOT NULL,
+    investment_id TEXT NOT NULL REFERENCES investments (id),
+    position INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    wallet_id TEXT NOT NULL REFERENCES wallets (id),
+    wallet_name TEXT NOT NULL,
+    amount REAL NOT NULL,
+    capital REAL NOT NULL,
+    result REAL NOT NULL
+  );
+
+  CREATE UNIQUE INDEX investment_payouts_position ON investment_payouts (investment_id, position);
+
+  ALTER TABLE investments ADD COLUMN received REAL;
+  ALTER TABLE operations ADD COLUMN investment_payout TEXT;
+`,
+  },
 ];
 
 export async function migrate(db: SQLiteDatabase) {

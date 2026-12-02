@@ -138,6 +138,8 @@ export default function AddInvestmentScreen() {
 
   const wallets = data?.wallets ?? [];
   const walletGone = !!editing && !!data && !wallets.some(item => item.id === editing.wallet.id);
+  const hasPayouts = !!editing?.payouts?.length;
+  const locked = walletGone || hasPayouts;
   const selectedWallet = walletGone ? undefined : wallets.find(item => item.id === wallet);
   const currencyCode = editing && walletGone ? editing.currency.code : selectedWallet?.currencyCode;
   const decimals =
@@ -153,7 +155,7 @@ export default function AddInvestmentScreen() {
       ? selectedWallet.balance + editing.amount
       : (selectedWallet?.balance ?? 0);
   const insufficient =
-    !walletGone &&
+    !locked &&
     (amountChanged || walletChanged) &&
     validAmount &&
     !!selectedWallet &&
@@ -219,8 +221,8 @@ export default function AddInvestmentScreen() {
     try {
       if (editing) {
         const changes: InvestmentChanges = { description: description.trim(), date: toUtcInstant(date), profit };
-        if (!walletGone && amountChanged) changes.amount = parsedAmount;
-        if (!walletGone && walletChanged && selectedWallet) changes.wallet = selectedWallet.id;
+        if (!locked && amountChanged) changes.amount = parsedAmount;
+        if (!locked && walletChanged && selectedWallet) changes.wallet = selectedWallet.id;
         await updateInvestment(editing._id, changes);
         openInvestment(editing._id);
         return;
@@ -273,7 +275,7 @@ export default function AddInvestmentScreen() {
                 value={amount}
                 currencyCode={currencyCode}
                 decimals={decimals}
-                disabled={walletGone}
+                disabled={locked}
                 onChange={value => {
                   setAmount(value);
                   clearError();
@@ -287,13 +289,18 @@ export default function AddInvestmentScreen() {
                     : selectedWallet && `${selectedWallet.name} · ${walletBalance(selectedWallet)}`
                 }
                 placeholder="Selecciona una billetera"
-                disabled={walletGone}
+                disabled={locked}
                 onPress={() => setWalletSheet(true)}
               />
               {editing && walletGone && (
                 <Text style={styles.hint}>
                   {`La billetera ${editing.wallet.name} ya no existe, ` +
                     'así que no puedes cambiar el importe ni la billetera.'}
+                </Text>
+              )}
+              {editing && !walletGone && hasPayouts && (
+                <Text style={styles.hint}>
+                  Esta inversión ya tiene cobros, así que no puedes cambiar el importe ni la billetera.
                 </Text>
               )}
               {currencyNotice && (

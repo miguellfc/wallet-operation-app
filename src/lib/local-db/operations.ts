@@ -22,7 +22,7 @@ export type NewOperation = {
   adjustment?: boolean;
   fee?: OperationFee;
   feeOf?: string;
-  investment?: { id: string; action: InvestmentAction };
+  investment?: { id: string; action: InvestmentAction; payout?: string };
 };
 
 type InvestmentAction = 'CAPITAL' | 'RESULT';
@@ -57,13 +57,15 @@ type OperationRow = {
   fee_of: string | null;
   investment_id: string | null;
   investment_action: InvestmentAction | null;
+  investment_payout: string | null;
 };
 
 export const OPERATION_COLUMNS = `id, type, date, description,
   wallet_from_id, wallet_from_name, wallet_from_currency_code, amount_from_currency, amount_from_amount,
   wallet_to_id, wallet_to_name, wallet_to_currency_code, amount_to_currency, amount_to_amount,
   amount_user_currency, amount_user_amount, category_id, category_name, category_color, category_icon,
-  debt_id, debt_action, debt_amount, fee_type, fee_value, fee_operation_id, fee_of, investment_id, investment_action`;
+  debt_id, debt_action, debt_amount, fee_type, fee_value, fee_operation_id, fee_of, investment_id, investment_action,
+  investment_payout`;
 
 const side = (id: string | null, name: string | null, code: string | null) =>
   id ? { id, name: name ?? '', ...(code ? { currency: { code } } : {}) } : undefined;
@@ -109,7 +111,13 @@ export function toOperation(row: OperationRow): Operation {
       : {}),
     ...(row.fee_of ? { feeOf: row.fee_of } : {}),
     ...(row.investment_id && row.investment_action
-      ? { investment: { id: row.investment_id, action: row.investment_action } }
+      ? {
+          investment: {
+            id: row.investment_id,
+            action: row.investment_action,
+            ...(row.investment_payout ? { payout: row.investment_payout } : {}),
+          },
+        }
       : {}),
   };
 }
@@ -169,6 +177,7 @@ const WRITE_COLUMNS = [
   'fee_of',
   'investment_id',
   'investment_action',
+  'investment_payout',
 ];
 
 const writeValues = (operation: NewOperation) => [
@@ -195,6 +204,7 @@ const writeValues = (operation: NewOperation) => [
   operation.feeOf ?? null,
   operation.investment?.id ?? null,
   operation.investment?.action ?? null,
+  operation.investment?.payout ?? null,
 ];
 
 export async function insertOperation(db: SQLiteDatabase, operation: NewOperation) {
@@ -281,7 +291,11 @@ export async function readOperationDraft(db: SQLiteDatabase, id: string) {
     fee: toFee(text(row, 'fee_type') ?? null, num(row, 'fee_value') ?? null, text(row, 'fee_operation_id') ?? null),
     feeOf: text(row, 'fee_of'),
     investment: investmentId
-      ? { id: investmentId, action: text(row, 'investment_action') as InvestmentAction }
+      ? {
+          id: investmentId,
+          action: text(row, 'investment_action') as InvestmentAction,
+          ...(text(row, 'investment_payout') ? { payout: text(row, 'investment_payout') } : {}),
+        }
       : undefined,
   };
   return draft;

@@ -26,7 +26,7 @@ export type Operation = {
   debt?: { id: string; action: 'OPENING' | 'PAYMENT' | 'INCREASE'; amount: number };
   fee?: OperationFee;
   feeOf?: string;
-  investment?: { id: string; action: 'CAPITAL' | 'RESULT' };
+  investment?: { id: string; action: 'CAPITAL' | 'RESULT'; payout?: string };
 };
 
 export type OperationsRange = { from: Date; to: Date };
