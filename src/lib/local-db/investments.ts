@@ -261,17 +261,19 @@ async function findCapital(db: SQLiteDatabase, investmentId: string) {
   return { id: row.id, draft };
 }
 
-export async function listOpenInvestments(): Promise<InvestmentDocument[]> {
+/** Every investment, completed ones included; `openOnly` keeps the OPEN ones. */
+export async function listInvestments(openOnly = false): Promise<InvestmentDocument[]> {
   const db = await getDatabase();
+  const open = openOnly ? " AND status = 'OPEN'" : '';
   const rows = await db.getAllAsync<InvestmentRow>(
-    `SELECT ${INVESTMENT_COLUMNS} FROM investments WHERE deleted = 0 AND status = 'OPEN' ORDER BY date DESC, id DESC`,
+    `SELECT ${INVESTMENT_COLUMNS} FROM investments WHERE deleted = 0${open} ORDER BY date DESC, id DESC`,
   );
   return Promise.all(rows.map(row => toDocument(db, row)));
 }
 
 export async function localInvestmentSummary(): Promise<InvestmentSummary> {
   const db = await getDatabase();
-  const [profile, investments] = await Promise.all([profileOf(db), listOpenInvestments()]);
+  const [profile, investments] = await Promise.all([profileOf(db), listInvestments(true)]);
   const converter = userConverter(db, profile.currency);
   let invested = 0;
   let profit = 0;

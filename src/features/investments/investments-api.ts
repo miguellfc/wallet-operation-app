@@ -36,7 +36,7 @@ const MESSAGES = new Map<string | undefined, string>(Object.entries({
 }));
 
 export async function loadInvestments(): Promise<InvestmentDocument[]> {
-  if (isLocal) return local.listOpenInvestments();
+  if (isLocal) return local.listInvestments();
   const investments: InvestmentDocument[] = [];
   for (let page = 1; ; page++) {
     const result = await authRequest<Page<InvestmentDocument>>('/investments/search', {

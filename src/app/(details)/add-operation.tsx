@@ -116,6 +116,7 @@ function saveErrorMessage(error: unknown, withFee: boolean) {
       ? 'El importe o la comisión tiene más decimales de los que admite la moneda de la billetera.'
       : 'El importe tiene más decimales de los que admite la moneda de la billetera.';
   if (error.reference === 'TRANSFER_SAME_WALLET') return 'Elige dos billeteras distintas.';
+  if (error.reference === 'DEBT_PAID_LOCKED') return 'Esta operación es de una deuda saldada y no se puede cambiar.';
   if (error.reference === 'INSUFFICIENT_BALANCE')
     return withFee
       ? 'La billetera no tiene saldo suficiente para la transferencia y su comisión.'

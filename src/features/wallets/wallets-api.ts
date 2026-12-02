@@ -3,7 +3,7 @@ import { authRequest } from '@/features/auth/auth-request';
 import type { CurrencyType } from '@/features/currencies/currency-api';
 import type { Operation } from '@/features/operations/operations-api';
 import { isLocal } from '@/lib/data-source';
-import { listOpenDebts, localDebtSummary } from '@/lib/local-db/debts';
+import { listDebts, localDebtSummary } from '@/lib/local-db/debts';
 import { listLocalRecurrences, localRecurrenceSummary } from '@/lib/local-db/recurrences';
 import * as local from '@/lib/local-db/wallets';
 import { currencyDecimals } from '@/lib/format';
@@ -32,6 +32,8 @@ export type Debt = {
   person: string;
   type: 'LENT' | 'BORROWED';
   pending: number;
+  amount: number;
+  status: 'PENDING' | 'PARTIAL' | 'PAID';
   description?: string;
   currency: CurrencyRef;
 };
@@ -40,6 +42,7 @@ export type Recurrence = {
   _id: string;
   recurrence: 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
   nextExecution: string | null;
+  completed: boolean;
   operations: string[];
 };
 
@@ -95,11 +98,12 @@ export async function loadWallets(): Promise<WalletsData> {
   };
 }
 
+/** Every debt, paid ones included, newest first. */
 export async function loadDebts(): Promise<Debt[]> {
-  if (isLocal) return listOpenDebts();
+  if (isLocal) return listDebts();
   const page = await authRequest<Page<Debt>>('/debts/search', {
     method: 'POST',
-    body: { filters: { status: { $in: ['PENDING', 'PARTIAL'] } }, sort: { date: -1 }, size: PAGE_SIZE },
+    body: { sort: { date: -1 }, size: PAGE_SIZE },
   });
   return page.data;
 }
@@ -118,7 +122,7 @@ export async function loadRecurrences(): Promise<RecurrenceItem[]> {
   if (isLocal) return listLocalRecurrences();
   const page = await authRequest<Page<Recurrence>>('/recurrences/search', {
     method: 'POST',
-    body: { filters: { completed: false }, sort: { nextExecution: 1 }, size: PAGE_SIZE },
+    body: { sort: { completed: 1, nextExecution: 1 }, size: PAGE_SIZE },
   });
   const ids = page.data.flatMap(item => item.operations);
   if (ids.length === 0) return page.data.map(recurrence => ({ recurrence }));
