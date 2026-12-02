@@ -97,7 +97,7 @@ export function InvestmentsView({ header }: { header?: ReactNode }) {
                 value: data.summary.received,
                 caption: `${percent(data.summary.received, data.summary.received + data.summary.pending)} del total`,
               }}
-              right={{ label: 'Por cobrar', value: data.summary.pending, caption: 'Capital + ganancia', tone: 'NEUTRAL' }}
+              right={{ label: 'Por cobrar', value: data.summary.pending, caption: 'Capital + ganancia', tone: 'PENDING' }}
             />
           </Reveal>
           <Reveal index={1}>

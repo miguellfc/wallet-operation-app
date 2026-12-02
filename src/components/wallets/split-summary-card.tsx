@@ -5,7 +5,7 @@ import { AmountText, amountText } from '@/components/ui/count-up';
 import { formatAmount } from '@/lib/format';
 import { colors, radius, spacing, themedStyles, typography } from '@/theme';
 
-type Tone = 'INCOME' | 'EXPENSE' | 'NEUTRAL';
+type Tone = 'INCOME' | 'EXPENSE' | 'PENDING';
 
 /** A side of the card; `tone` sets its colour and icon (left defaults to INCOME, right to EXPENSE). */
 export type SplitSide = { label: string; value: number; caption: string; tone?: Tone };
@@ -13,7 +13,7 @@ export type SplitSide = { label: string; value: number; caption: string; tone?: 
 const TONES = {
   INCOME: { color: () => colors.income, background: () => colors.incomeSoft },
   EXPENSE: { color: () => colors.expense, background: () => colors.expenseSoft },
-  NEUTRAL: { color: () => colors.brand, background: () => colors.incomeSoft },
+  PENDING: { color: () => colors.pending, background: () => colors.pendingSoft },
 };
 
 type SplitSummaryCardProps = {
@@ -80,7 +80,7 @@ function Side({ side, format, tone, end }: SideProps) {
     <View style={[styles.side, end && styles.sideEnd]}>
       <View style={[styles.sideHead, end && styles.sideHeadEnd]}>
         <View style={[styles.dot, { backgroundColor: TONES[tone].background() }]}>
-          {tone === 'NEUTRAL' ? (
+          {tone === 'PENDING' ? (
             <Image
               contentFit="contain"
               source={require('@/assets/icons/add-investment.svg')}
