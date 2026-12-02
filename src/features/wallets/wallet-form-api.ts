@@ -1,6 +1,7 @@
 import { loadAccount } from '@/features/auth/account-api';
 import { authRequest } from '@/features/auth/auth-request';
 import type { Currency, CurrencyType } from '@/features/currencies/currency-api';
+import type { RateMode, RateSource } from '@/features/currencies/exchange-api';
 import { isLocal } from '@/lib/data-source';
 import { listRates } from '@/lib/local-db/exchange-rates';
 import * as local from '@/lib/local-db/wallets';
@@ -16,6 +17,9 @@ export type NewWallet = {
   currencyType: CurrencyType;
   initAmount: number;
   exchangeRate?: number;
+  /** Mode of the rate created with the wallet; AUTO takes its value from the source. */
+  exchangeRateMode?: RateMode;
+  exchangeRateSource?: RateSource;
   color: string;
   icon: string;
   excluded: boolean;

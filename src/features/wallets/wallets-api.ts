@@ -3,8 +3,8 @@ import { authRequest } from '@/features/auth/auth-request';
 import type { CurrencyType } from '@/features/currencies/currency-api';
 import type { Operation } from '@/features/operations/operations-api';
 import { isLocal } from '@/lib/data-source';
-import { listOpenDebts } from '@/lib/local-db/debts';
-import { listLocalRecurrences } from '@/lib/local-db/recurrences';
+import { listDebts, localDebtSummary } from '@/lib/local-db/debts';
+import { listLocalRecurrences, localRecurrenceSummary } from '@/lib/local-db/recurrences';
 import * as local from '@/lib/local-db/wallets';
 import { currencyDecimals } from '@/lib/format';
 
@@ -32,6 +32,8 @@ export type Debt = {
   person: string;
   type: 'LENT' | 'BORROWED';
   pending: number;
+  amount: number;
+  status: 'PENDING' | 'PARTIAL' | 'PAID';
   description?: string;
   currency: CurrencyRef;
 };
@@ -40,10 +42,29 @@ export type Recurrence = {
   _id: string;
   recurrence: 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
   nextExecution: string | null;
+  completed: boolean;
   operations: string[];
 };
 
 export type RecurrenceItem = { recurrence: Recurrence; template?: Operation };
+
+export type SummaryTotal = { total: number; count: number };
+
+export type DebtSummary = {
+  currency: CurrencyRef;
+  balance: number;
+  lent: SummaryTotal;
+  borrowed: SummaryTotal;
+  missingRates: string[];
+};
+
+export type RecurrenceSummary = {
+  currency: CurrencyRef;
+  income: SummaryTotal;
+  expense: SummaryTotal;
+  net: number;
+  missingRates: string[];
+};
 
 export async function loadProfile() {
   return loadAccount();
@@ -77,20 +98,31 @@ export async function loadWallets(): Promise<WalletsData> {
   };
 }
 
+/** Every debt, paid ones included, newest first. */
 export async function loadDebts(): Promise<Debt[]> {
-  if (isLocal) return listOpenDebts();
+  if (isLocal) return listDebts();
   const page = await authRequest<Page<Debt>>('/debts/search', {
     method: 'POST',
-    body: { filters: { status: { $in: ['PENDING', 'PARTIAL'] } }, sort: { date: -1 }, size: PAGE_SIZE },
+    body: { sort: { date: -1 }, size: PAGE_SIZE },
   });
   return page.data;
+}
+
+export async function loadDebtSummary(): Promise<DebtSummary> {
+  if (isLocal) return localDebtSummary();
+  return authRequest<DebtSummary>('/debts/summary');
+}
+
+export async function loadRecurrenceSummary(): Promise<RecurrenceSummary> {
+  if (isLocal) return localRecurrenceSummary();
+  return authRequest<RecurrenceSummary>('/recurrences/summary');
 }
 
 export async function loadRecurrences(): Promise<RecurrenceItem[]> {
   if (isLocal) return listLocalRecurrences();
   const page = await authRequest<Page<Recurrence>>('/recurrences/search', {
     method: 'POST',
-    body: { filters: { completed: false }, sort: { nextExecution: 1 }, size: PAGE_SIZE },
+    body: { sort: { completed: 1, nextExecution: 1 }, size: PAGE_SIZE },
   });
   const ids = page.data.flatMap(item => item.operations);
   if (ids.length === 0) return page.data.map(recurrence => ({ recurrence }));

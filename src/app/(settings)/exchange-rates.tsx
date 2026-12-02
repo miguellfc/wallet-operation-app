@@ -1,3 +1,4 @@
+import { router, type Href } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,6 +10,7 @@ import { BottomSheet } from '@/components/ui/bottom-sheet';
 import { Button } from '@/components/ui/button';
 import { showConfirm } from '@/components/ui/confirm-dialog';
 import { ScreenBackground } from '@/components/ui/screen-background';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SelectField } from '@/components/ui/select-field';
 import { Stagger } from '@/components/ui/stagger';
 import { Reveal } from '@/components/ui/reveal';
@@ -20,10 +22,26 @@ import {
   createExchangeRate,
   deleteExchangeRate,
   loadExchangeRates,
+  syncExchangeRates,
+  SYNC_INTERVALS,
   updateExchangeRate,
+  updateSyncInterval,
   type ExchangeRate,
+  type RateMode,
+  type RateSource,
+  type SyncInterval,
+  type SyncSettings,
 } from '@/features/currencies/exchange-api';
+import {
+  NOTICE_TEXT,
+  rateModeDetail,
+  rateSourceErrorMessage,
+  relativeTime,
+  sourceLabel,
+} from '@/features/currencies/rate-labels';
+import { useRateSources } from '@/features/currencies/use-rate-sources';
 import { ApiError } from '@/lib/api';
+import { isLocal } from '@/lib/data-source';
 import { formatNumber } from '@/lib/format';
 import { useApiData } from '@/lib/use-api-data';
 import { colors, layout, radius, spacing, themedStyles, typography } from '@/theme';
@@ -46,6 +64,15 @@ const TRASH_ICON =
 
 const CONNECTION_ERROR = 'No se pudo conectar con el servidor. Revisa tu conexión y vuelve a intentarlo.';
 
+const MODE_OPTIONS: { value: RateMode; label: string }[] = [
+  { value: 'MANUAL', label: 'Manual' },
+  { value: 'AUTO', label: 'Automática' },
+];
+
+const INTERVAL_OPTIONS = SYNC_INTERVALS.map(interval => ({ value: String(interval), label: `${interval} h` }));
+
+const openRateSources = () => router.navigate('/rate-sources' as Href);
+
 const rateText = (userCode: string, value: number, code: string) => `1 ${userCode} = ${formatNumber(value)} ${code}`;
 
 function loadErrorMessage(error: unknown) {
@@ -54,8 +81,12 @@ function loadErrorMessage(error: unknown) {
 }
 
 function saveErrorMessage(error: unknown) {
+  const sourceError = rateSourceErrorMessage(error);
+  if (sourceError) return sourceError;
   if (!(error instanceof ApiError)) return CONNECTION_ERROR;
   if (error.reference === 'CURRENCY_EXCHANGE_ALREADY_EXISTS') return 'Ya tienes una tasa para esa moneda.';
+  if (error.reference === 'LOCAL_DATA_CHANGED')
+    return 'Los datos han cambiado mientras se guardaba. Vuelve a intentarlo.';
   if (error.status === 404) return 'Esta tasa ya no existe.';
   return 'No se pudo guardar la tasa. Vuelve a intentarlo.';
 }
@@ -78,36 +109,64 @@ type RateSheetProps = {
 function RateSheet({ visible, editing, userCurrency, taken, onClose, onDone }: RateSheetProps) {
   const [shown, setShown] = useState(false);
   const [currency, setCurrency] = useState<Currency | null>(null);
+  const [mode, setMode] = useState<RateMode>('MANUAL');
+  const [source, setSource] = useState<RateSource | null>(null);
   const [value, setValue] = useState('');
   const [picking, setPicking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [prefilledFor, setPrefilledFor] = useState<string | null>(null);
+  const sources = useRateSources(visible ? currency?.code : null);
 
   if (visible !== shown) {
     setShown(visible);
     if (visible) {
+      setPrefilledFor(null);
       setCurrency(editing?.currency ?? null);
+      setMode(editing?.mode ?? 'MANUAL');
+      setSource(editing?.mode === 'AUTO' ? editing.source : null);
       setValue(editing ? String(editing.exchangeRate) : '');
       setError(null);
     }
   }
 
+  const chosen = sources?.find(quote => quote.source === source) ?? sources?.[0] ?? null;
+  // A new rate starts with the value of the default source, once per currency.
+  if (!editing && currency && prefilledFor !== currency.code && sources) {
+    setPrefilledFor(currency.code);
+    if (value === '' && sources[0]?.rate) setValue(String(sources[0].rate));
+  }
+
   const parsed = Number(value);
-  const valid = value !== '' && Number.isFinite(parsed) && parsed > 0;
-  const complete = !!currency && valid;
-  const hint = error
-    ? error
-    : currency
-      ? `${rateText(userCurrency.code, valid ? parsed : 0, currency.code)}. Solo afecta a las operaciones nuevas.`
-      : `Elige la moneda y cuántas unidades equivalen a 1 ${userCurrency.code}.`;
+  const validValue = value !== '' && Number.isFinite(parsed) && parsed > 0;
+  const auto = mode === 'AUTO';
+  const autoReady = auto && !!chosen && chosen.rate !== null;
+  const complete = !!currency && (auto ? autoReady : validValue);
+
+  let hint: string;
+  if (error) hint = error;
+  else if (!currency) hint = `Elige la moneda y cuántas unidades equivalen a 1 ${userCurrency.code}.`;
+  else if (!auto) hint = `${rateText(userCurrency.code, validValue ? parsed : 0, currency.code)}. Solo afecta a las operaciones nuevas.`;
+  else if (sources === null) hint = 'Consultando las fuentes…';
+  else if (!sources.length) hint = 'Esta moneda no tiene fuentes automáticas. Usa una tasa manual.';
+  else if (!chosen || chosen.rate === null) hint = 'La fuente no respondió. Vuelve a intentarlo o usa una tasa manual.';
+  else {
+    hint = `${rateText(userCurrency.code, chosen.rate, currency.code)} · Fuente: ${sourceLabel(chosen.source)}. Se actualizará sola con la frecuencia que elijas.`;
+  }
 
   const save = async () => {
     if (!complete || !currency || saving) return;
     setSaving(true);
     setError(null);
     try {
-      if (editing) await updateExchangeRate(editing._id, parsed);
-      else await createExchangeRate(currency, parsed);
+      if (auto) {
+        const next = chosen!.source;
+        if (!editing) await createExchangeRate(currency, { mode: 'AUTO', source: next });
+        else if (editing.mode !== 'AUTO' || editing.source !== next) {
+          await updateExchangeRate(editing._id, { mode: 'AUTO', source: next });
+        }
+      } else if (editing) await updateExchangeRate(editing._id, { mode: 'MANUAL', exchangeRate: parsed });
+      else await createExchangeRate(currency, { mode: 'MANUAL', exchangeRate: parsed });
       onClose();
       onDone();
     } catch (reason) {
@@ -134,15 +193,47 @@ function RateSheet({ visible, editing, userCurrency, taken, onClose, onDone }: R
           onPress={() => setPicking(true)}
         />
       )}
-      <AmountField
-        label={`Equivale a 1 ${userCurrency.code}`}
-        value={value}
-        currencyCode={currency?.code}
-        onChange={next => {
-          setValue(next);
-          setError(null);
-        }}
-      />
+      {currency && (
+        <View style={styles.fixedField}>
+          <Text style={styles.label}>Actualización</Text>
+          <SegmentedControl
+            options={MODE_OPTIONS}
+            value={mode}
+            activeColor={colors.brand}
+            onChange={next => {
+              setMode(next);
+              setError(null);
+              if (next === 'MANUAL' && chosen?.rate && (editing?.mode === 'AUTO' || value === '')) setValue(String(chosen.rate));
+            }}
+          />
+        </View>
+      )}
+      {auto && sources && sources.length > 1 && (
+        <View style={styles.fixedField}>
+          <Text style={styles.label}>Fuente</Text>
+          <SegmentedControl
+            options={sources.map(quote => ({ value: quote.source, label: sourceLabel(quote.source) }))}
+            value={chosen?.source ?? sources[0].source}
+            activeColor={colors.brand}
+            compact
+            onChange={next => {
+              setSource(next);
+              setError(null);
+            }}
+          />
+        </View>
+      )}
+      {!auto && (
+        <AmountField
+          label={`Equivale a 1 ${userCurrency.code}`}
+          value={value}
+          currencyCode={currency?.code}
+          onChange={next => {
+            setValue(next);
+            setError(null);
+          }}
+        />
+      )}
       <Text style={[styles.hint, error && styles.hintError]} accessibilityLiveRegion="polite">
         {hint}
       </Text>
@@ -154,11 +245,82 @@ function RateSheet({ visible, editing, userCurrency, taken, onClose, onDone }: R
         exclude={[userCurrency.code, ...taken]}
         onSelect={next => {
           setCurrency(next);
+          setSource(null);
+          setValue('');
           setError(null);
         }}
         onClose={() => setPicking(false)}
       />
     </BottomSheet>
+  );
+}
+
+type SyncCardProps = { settings: SyncSettings; hasAuto: boolean; onChanged: () => void };
+
+/** Frequency of the automatic rates, the last update and "Actualizar ahora". */
+function SyncCard({ settings, hasAuto, onChanged }: SyncCardProps) {
+  const [interval, setIntervalValue] = useState<SyncInterval>(settings.interval);
+  const [syncing, setSyncing] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const changeInterval = async (next: SyncInterval) => {
+    const previous = interval;
+    setIntervalValue(next);
+    setMessage(null);
+    try {
+      await updateSyncInterval(next);
+    } catch {
+      setIntervalValue(previous);
+      setMessage('No se pudo guardar la frecuencia. Vuelve a intentarlo.');
+    }
+  };
+
+  const syncNow = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    setMessage(null);
+    try {
+      const summary = await syncExchangeRates();
+      const parts = [`${summary.updated} actualizada${summary.updated === 1 ? '' : 's'}`];
+      if (summary.manual) parts.push(`${summary.manual} pasaron a manual`);
+      if (summary.failed) parts.push(`${summary.failed} sin respuesta de su fuente`);
+      setMessage(parts.join(' · '));
+      onChanged();
+    } catch (reason) {
+      setMessage(reason instanceof ApiError ? 'No se pudieron actualizar las tasas. Vuelve a intentarlo.' : CONNECTION_ERROR);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  return (
+    <View style={styles.syncCard}>
+      <View style={styles.fixedField}>
+        <Text style={styles.label}>Actualización automática</Text>
+        <SegmentedControl
+          options={INTERVAL_OPTIONS}
+          value={String(interval)}
+          activeColor={colors.brand}
+          compact
+          onChange={next => changeInterval(Number(next) as SyncInterval)}
+        />
+      </View>
+      <Text style={styles.syncMeta} accessibilityLiveRegion="polite">
+        {message ??
+          (hasAuto
+            ? `Última actualización: ${relativeTime(settings.lastSyncAt)}`
+            : 'Ninguna tasa es automática todavía. Elige “Automática” al crear o editar una.')}
+      </Text>
+      {hasAuto && <Button label="Actualizar ahora" variant="outline" onPress={syncNow} loading={syncing} />}
+      {isLocal && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={openRateSources}
+          style={({ pressed }) => [styles.sourcesLink, pressed && styles.pressed]}>
+          <Text style={styles.sourcesLinkText}>Configurar fuentes (elTOQUE, CoinGecko)</Text>
+        </Pressable>
+      )}
+    </View>
   );
 }
 
@@ -224,42 +386,63 @@ export default function ExchangeRatesScreen() {
                 <SkeletonRows count={4} />
               </Skeleton>
             )
-          ) : data.rates.length === 0 ? (
-            <Text style={styles.stateText}>Aún no tienes tasas de cambio. Añade una con el botón +.</Text>
           ) : (
-            <View style={styles.list}>
-              {data.rates.map((rate, index) => {
-                const title = rateText(data.userCurrency.code, rate.exchangeRate, rate.currency.code);
-                return (
-                  <Reveal key={rate._id} index={index} style={styles.row}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Editar tasa: ${title}`}
-                      onPress={() => setSheet({ editing: rate })}
-                      style={({ pressed }) => [styles.rowMain, pressed && styles.pressed]}>
-                      <View style={styles.rowText}>
-                        <Text style={styles.rowTitle} numberOfLines={1}>
-                          {title}
-                        </Text>
-                        <Text style={styles.rowDetail} numberOfLines={1}>
-                          {rate.currency.code} = {rate.currency.currency}
-                          {rate.currency.symbol ? ` (${rate.currency.symbol})` : ''}
-                        </Text>
-                      </View>
-                      <SvgXml xml={PEN_ICON} color={colors.textSecondary} width={20} height={20} />
-                    </Pressable>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Eliminar tasa de ${rate.currency.code}`}
-                      hitSlop={8}
-                      onPress={() => remove(rate)}
-                      style={({ pressed }) => [styles.trash, pressed && styles.pressed]}>
-                      <SvgXml xml={TRASH_ICON} color={colors.danger} width={22} height={22} />
-                    </Pressable>
-                  </Reveal>
-                );
-              })}
-            </View>
+            <>
+              <Reveal index={0}>
+                <SyncCard
+                  key={`${data.settings.interval}-${data.settings.lastSyncAt}`}
+                  settings={data.settings}
+                  hasAuto={data.rates.some(rate => rate.mode === 'AUTO')}
+                  onChanged={refresh}
+                />
+              </Reveal>
+              {data.rates.length === 0 ? (
+                <Text style={styles.stateText}>Aún no tienes tasas de cambio. Añade una con el botón +.</Text>
+              ) : (
+                <View style={styles.list}>
+                  {data.rates.map((rate, index) => {
+                    const title = rateText(data.userCurrency.code, rate.exchangeRate, rate.currency.code);
+                    const detail = rateModeDetail(rate);
+                    return (
+                      <Reveal key={rate._id} index={index + 1} style={styles.row}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Editar tasa: ${title}. ${detail}${rate.notice ? `. ${NOTICE_TEXT}` : ''}`}
+                          onPress={() => setSheet({ editing: rate })}
+                          style={({ pressed }) => [styles.rowMain, pressed && styles.pressed]}>
+                          <View style={styles.rowText}>
+                            <Text style={styles.rowTitle} numberOfLines={1}>
+                              {title}
+                            </Text>
+                            <Text style={styles.rowDetail} numberOfLines={1}>
+                              {rate.currency.code} = {rate.currency.currency}
+                              {rate.currency.symbol ? ` (${rate.currency.symbol})` : ''}
+                            </Text>
+                            <Text style={[styles.rowDetail, rate.mode === 'AUTO' && styles.rowAuto]} numberOfLines={2}>
+                              {detail}
+                            </Text>
+                            {rate.notice && (
+                              <Text style={styles.notice} numberOfLines={2}>
+                                {NOTICE_TEXT}
+                              </Text>
+                            )}
+                          </View>
+                          <SvgXml xml={PEN_ICON} color={colors.textSecondary} width={20} height={20} />
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Eliminar tasa de ${rate.currency.code}`}
+                          hitSlop={8}
+                          onPress={() => remove(rate)}
+                          style={({ pressed }) => [styles.trash, pressed && styles.pressed]}>
+                          <SvgXml xml={TRASH_ICON} color={colors.danger} width={22} height={22} />
+                        </Pressable>
+                      </Reveal>
+                    );
+                  })}
+                </View>
+              )}
+            </>
           )}
         </Stagger>
       </RevealScrollView>
@@ -298,10 +481,12 @@ const styles = themedStyles(() => ({
     alignItems: 'center',
     gap: spacing.md,
   },
-  rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 76 },
+  rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 76, paddingVertical: spacing.md },
   rowText: { flex: 1, gap: 4 },
   rowTitle: { ...typography.bodyMedium, fontFamily: typography.titleSection.fontFamily, fontSize: 13, color: colors.textPrimary },
   rowDetail: { ...typography.caption, color: colors.textMuted },
+  rowAuto: { color: colors.textAccent },
+  notice: { ...typography.caption, color: colors.error },
   trash: { padding: spacing.xs },
   pressed: { opacity: 0.7 },
   label: { ...typography.labelOverline, color: colors.textSecondary },
@@ -312,4 +497,13 @@ const styles = themedStyles(() => ({
   error: { ...typography.bodyMedium, color: colors.error, textAlign: 'center' },
   state: { paddingVertical: spacing.xxl, justifyContent: 'center', gap: spacing.lg },
   stateText: { ...typography.bodyMedium, color: colors.textSecondary, textAlign: 'center', paddingVertical: spacing.lg },
+  syncCard: {
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    padding: spacing.lg,
+    gap: spacing.md,
+  },
+  syncMeta: { ...typography.caption, fontSize: 12, lineHeight: 16, color: colors.textMuted },
+  sourcesLink: { alignSelf: 'center', paddingVertical: spacing.xs },
+  sourcesLinkText: { ...typography.bodyMedium, fontSize: 13, color: colors.textAccent },
 }));

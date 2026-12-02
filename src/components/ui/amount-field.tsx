@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SheetModal } from '@/components/ui/sheet-modal';
 import { Button } from '@/components/ui/button';
 import { appendKey, evaluate } from '@/lib/calculator';
-import { formatAmount, roundTo } from '@/lib/format';
+import { formatAmount, roundTo, toPlainNumber } from '@/lib/format';
 import { colors, layout, radius, spacing, themedStyles, typography } from '@/theme';
 
 type Key = { value: string; label: string; spoken: string; operator?: boolean };
@@ -32,8 +32,16 @@ type AmountFieldProps = {
   destination?: { text: string; muted?: boolean };
   placeholder?: string;
   allowZero?: boolean;
+  allowNegative?: boolean;
+  disabled?: boolean;
+  hideLabel?: boolean;
+  accessibilityLabel?: string;
   onChange: (value: string) => void;
 };
+
+const toExpression = (value: string) => value.replace(/^-/, '−');
+
+const MAX_DECIMALS = 8;
 
 export function AmountField({
   label,
@@ -43,33 +51,39 @@ export function AmountField({
   destination,
   placeholder,
   allowZero = false,
+  allowNegative = false,
+  disabled = false,
+  hideLabel = false,
+  accessibilityLabel,
   onChange,
 }: AmountFieldProps) {
   const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
   const [expression, setExpression] = useState('');
-  const raw = evaluate(expression);
+  const raw = evaluate(expression, allowNegative);
   const result = raw === null || decimals === undefined ? raw : roundTo(raw, decimals);
-  const tooSmall = (value: number) => (allowZero ? value < 0 : value <= 0);
+  const tooSmall = (value: number) => !allowNegative && (allowZero ? value < 0 : value <= 0);
   const invalid = expression !== '' && (result === null || tooSmall(result));
   const money = (amount: number) => (currencyCode ? formatAmount(amount, currencyCode) : String(amount));
+  const plain = (amount: number) => toPlainNumber(amount, decimals ?? MAX_DECIMALS);
   const shown = value === '' ? null : money(Number(value));
 
   const start = () => {
-    setExpression(value);
+    setExpression(allowNegative ? toExpression(value) : value);
     setOpen(true);
   };
 
   const press = (key: string) => {
-    setExpression(current => (key === 'back' ? current.slice(0, -1) : appendKey(current, key)));
+    setExpression(current => (key === 'back' ? current.slice(0, -1) : appendKey(current, key, allowNegative)));
   };
 
   const equals = () => {
-    if (result !== null && !tooSmall(result)) setExpression(String(result));
+    if (result === null || tooSmall(result)) return;
+    setExpression(allowNegative ? toExpression(plain(result)) : plain(result));
   };
 
   const done = () => {
-    onChange(result === null ? '' : String(result));
+    onChange(result === null ? '' : plain(result));
     setOpen(false);
   };
 
@@ -83,15 +97,17 @@ export function AmountField({
 
   return (
     <View style={styles.container}>
-      <Text style={styles.label}>{label}</Text>
+      {!hideLabel && <Text style={styles.label}>{label}</Text>}
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={label}
+        accessibilityLabel={accessibilityLabel ?? label}
         accessibilityValue={{
           text: shown ? (destination ? `Origen ${shown}, destino ${destination.text}` : shown) : (placeholder ?? 'Sin importe'),
         }}
+        accessibilityState={disabled ? { disabled } : undefined}
+        disabled={disabled}
         onPress={start}
-        style={({ pressed }) => [styles.field, pressed && styles.pressed]}>
+        style={({ pressed }) => [styles.field, pressed && styles.pressed, disabled && styles.disabled]}>
         {shown && destination ? (
           <View style={styles.lines}>
             <View style={styles.line}>
@@ -173,6 +189,7 @@ const styles = themedStyles(() => ({
     justifyContent: 'center',
   },
   pressed: { opacity: 0.85 },
+  disabled: { opacity: 0.5 },
   value: { ...typography.bodyMedium, flexShrink: 1, color: colors.textPrimary },
   lines: { paddingVertical: spacing.md, gap: spacing.xs },
   line: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },

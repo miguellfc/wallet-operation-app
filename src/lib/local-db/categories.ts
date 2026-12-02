@@ -3,9 +3,16 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import type { Category, CategoryInput, CategoryType } from '@/features/categories/categories-api';
 
 import { getDatabase } from './database';
-import { ADJUSTMENT_CATEGORY_NAME, DEFAULT_CATEGORIES, LOAN_CATEGORY_NAME } from './defaults';
+import {
+  ADJUSTMENT_CATEGORY_NAME,
+  DEFAULT_CATEGORIES,
+  FEE_CATEGORY_NAME,
+  INVESTMENT_CATEGORY_NAME,
+  LOAN_CATEGORY_NAME,
+} from './defaults';
 import { newId } from './ids';
 import { notFound } from './money';
+import { runExclusive } from './queue';
 
 type CategoryRow = { id: string; name: string; type: CategoryType; color: string; icon: string | null };
 
@@ -42,51 +49,64 @@ export async function getCategory(id: string) {
 }
 
 export async function createCategory(type: CategoryType, input: CategoryInput) {
-  const db = await getDatabase();
   const id = newId();
   const now = new Date().toISOString();
-  await db.runAsync(
-    'INSERT INTO categories (id, name, type, color, icon, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    [id, input.name, type, input.color, input.icon, now, now],
+  await runExclusive(db =>
+    db.runAsync(
+      'INSERT INTO categories (id, name, type, color, icon, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [id, input.name, type, input.color, input.icon, now, now],
+    ),
   );
   return { _id: id };
 }
 
 export async function updateCategory(id: string, input: CategoryInput) {
-  const db = await getDatabase();
-  const result = await db.runAsync(
-    'UPDATE categories SET name = ?, color = ?, icon = ?, updated_at = ? WHERE id = ? AND deleted = 0 AND system = 0',
-    [input.name, input.color, input.icon, new Date().toISOString(), id],
-  );
-  if (result.changes === 0) throw notFound();
+  await runExclusive(async db => {
+    const result = await db.runAsync(
+      'UPDATE categories SET name = ?, color = ?, icon = ?, updated_at = ? WHERE id = ? AND deleted = 0 AND system = 0',
+      [input.name, input.color, input.icon, new Date().toISOString(), id],
+    );
+    if (result.changes === 0) throw notFound();
+  });
   return { _id: id };
 }
 
 export async function deleteCategory(id: string) {
-  const db = await getDatabase();
   const now = new Date().toISOString();
-  const result = await db.runAsync(
-    'UPDATE categories SET deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ? AND deleted = 0 AND system = 0',
-    [now, now, id],
-  );
-  if (result.changes === 0) throw notFound();
+  await runExclusive(async db => {
+    const result = await db.runAsync(
+      'UPDATE categories SET deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ? AND deleted = 0 AND system = 0',
+      [now, now, id],
+    );
+    if (result.changes === 0) throw notFound();
+  });
 }
 
-export async function findOrCreateAdjustmentCategory(db: SQLiteDatabase, type: CategoryType) {
+/** A system category by type and name, created on first use for profiles that were made before it existed. */
+async function findOrCreateSystemCategory(db: SQLiteDatabase, type: CategoryType, name: string) {
   const existing = await db.getFirstAsync<CategoryRow>(
     `SELECT ${CATEGORY_COLUMNS} FROM categories WHERE deleted = 0 AND system = 1 AND type = ? AND name = ?`,
-    [type, ADJUSTMENT_CATEGORY_NAME],
+    [type, name],
   );
   if (existing) return toCategory(existing);
-  const { color } = DEFAULT_CATEGORIES.find(item => item.system && item.type === type && item.name === ADJUSTMENT_CATEGORY_NAME)!;
+  const { color, icon } = DEFAULT_CATEGORIES.find(item => item.system && item.type === type && item.name === name)!;
   const id = newId();
   const now = new Date().toISOString();
   await db.runAsync(
-    'INSERT INTO categories (id, name, type, color, system, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)',
-    [id, ADJUSTMENT_CATEGORY_NAME, type, color, now, now],
+    `INSERT INTO categories (id, name, type, color, icon, system, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+    [id, name, type, color, icon ?? null, now, now],
   );
-  return { _id: id, name: ADJUSTMENT_CATEGORY_NAME, type, color };
+  return { _id: id, name, type, color, ...(icon ? { icon } : {}) };
 }
+
+export const findOrCreateAdjustmentCategory = (db: SQLiteDatabase, type: CategoryType) =>
+  findOrCreateSystemCategory(db, type, ADJUSTMENT_CATEGORY_NAME);
+
+export const findOrCreateFeeCategory = (db: SQLiteDatabase) => findOrCreateSystemCategory(db, 'EXPENSE', FEE_CATEGORY_NAME);
+
+export const findOrCreateInvestmentCategory = (db: SQLiteDatabase, type: CategoryType) =>
+  findOrCreateSystemCategory(db, type, INVESTMENT_CATEGORY_NAME);
 
 export async function findLoanCategory(db: SQLiteDatabase, type: CategoryType) {
   const row = await db.getFirstAsync<CategoryRow>(

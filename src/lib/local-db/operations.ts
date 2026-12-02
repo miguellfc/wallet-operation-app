@@ -1,7 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type { Currency } from '@/features/currencies/currency-api';
-import type { Operation, OperationType } from '@/features/operations/operations-api';
+import type { FeeType, Operation, OperationFee, OperationType } from '@/features/operations/operations-api';
 
 import { newId } from './ids';
 import { decimalsOf, roundHalfUp } from './money';
@@ -20,7 +20,12 @@ export type NewOperation = {
   category?: CategorySnapshot;
   debt?: { id: string; action: 'OPENING' | 'PAYMENT' | 'INCREASE'; amount: number };
   adjustment?: boolean;
+  fee?: OperationFee;
+  feeOf?: string;
+  investment?: { id: string; action: InvestmentAction; payout?: string };
 };
+
+type InvestmentAction = 'CAPITAL' | 'RESULT';
 
 type OperationRow = {
   id: string;
@@ -46,16 +51,29 @@ type OperationRow = {
   debt_id: string | null;
   debt_action: 'OPENING' | 'PAYMENT' | 'INCREASE' | null;
   debt_amount: number | null;
+  fee_type: FeeType | null;
+  fee_value: number | null;
+  fee_operation_id: string | null;
+  fee_of: string | null;
+  investment_id: string | null;
+  investment_action: InvestmentAction | null;
+  investment_payout: string | null;
 };
 
 export const OPERATION_COLUMNS = `id, type, date, description,
   wallet_from_id, wallet_from_name, wallet_from_currency_code, amount_from_currency, amount_from_amount,
   wallet_to_id, wallet_to_name, wallet_to_currency_code, amount_to_currency, amount_to_amount,
   amount_user_currency, amount_user_amount, category_id, category_name, category_color, category_icon,
-  debt_id, debt_action, debt_amount`;
+  debt_id, debt_action, debt_amount, fee_type, fee_value, fee_operation_id, fee_of, investment_id, investment_action,
+  investment_payout`;
 
 const side = (id: string | null, name: string | null, code: string | null) =>
   id ? { id, name: name ?? '', ...(code ? { currency: { code } } : {}) } : undefined;
+
+const toFee = (type: string | null, value: number | null, operation: string | null): OperationFee | undefined =>
+  type !== null && value !== null
+    ? { type: type as FeeType, value, ...(operation ? { operation } : {}) }
+    : undefined;
 
 const sideAmount = (currency: string | null, amount: number | null) =>
   currency !== null && amount !== null ? { currency, amount } : undefined;
@@ -87,6 +105,19 @@ export function toOperation(row: OperationRow): Operation {
     },
     ...(row.debt_id && row.debt_action && row.debt_amount !== null
       ? { debt: { id: row.debt_id, action: row.debt_action, amount: row.debt_amount } }
+      : {}),
+    ...(row.fee_type !== null && row.fee_value !== null
+      ? { fee: toFee(row.fee_type, row.fee_value, row.fee_operation_id) }
+      : {}),
+    ...(row.fee_of ? { feeOf: row.fee_of } : {}),
+    ...(row.investment_id && row.investment_action
+      ? {
+          investment: {
+            id: row.investment_id,
+            action: row.investment_action,
+            ...(row.investment_payout ? { payout: row.investment_payout } : {}),
+          },
+        }
       : {}),
   };
 }
@@ -140,6 +171,13 @@ const WRITE_COLUMNS = [
   'debt_action',
   'debt_amount',
   'adjustment',
+  'fee_type',
+  'fee_value',
+  'fee_operation_id',
+  'fee_of',
+  'investment_id',
+  'investment_action',
+  'investment_payout',
 ];
 
 const writeValues = (operation: NewOperation) => [
@@ -160,6 +198,13 @@ const writeValues = (operation: NewOperation) => [
   operation.debt?.action ?? null,
   operation.debt?.amount ?? null,
   operation.adjustment ? 1 : 0,
+  operation.fee?.type ?? null,
+  operation.fee?.value ?? null,
+  operation.fee?.operation ?? null,
+  operation.feeOf ?? null,
+  operation.investment?.id ?? null,
+  operation.investment?.action ?? null,
+  operation.investment?.payout ?? null,
 ];
 
 export async function insertOperation(db: SQLiteDatabase, operation: NewOperation) {
@@ -214,6 +259,7 @@ export async function readOperationDraft(db: SQLiteDatabase, id: string) {
   if (!row) return null;
   const categoryId = text(row, 'category_id');
   const debtId = text(row, 'debt_id');
+  const investmentId = text(row, 'investment_id');
   const draft: NewOperation = {
     type: row.type as OperationType,
     date: String(row.date),
@@ -242,6 +288,15 @@ export async function readOperationDraft(db: SQLiteDatabase, id: string) {
         }
       : undefined,
     adjustment: row.adjustment === 1,
+    fee: toFee(text(row, 'fee_type') ?? null, num(row, 'fee_value') ?? null, text(row, 'fee_operation_id') ?? null),
+    feeOf: text(row, 'fee_of'),
+    investment: investmentId
+      ? {
+          id: investmentId,
+          action: text(row, 'investment_action') as InvestmentAction,
+          ...(text(row, 'investment_payout') ? { payout: text(row, 'investment_payout') } : {}),
+        }
+      : undefined,
   };
   return draft;
 }
@@ -273,13 +328,28 @@ export async function rangeOperations(db: SQLiteDatabase, from: string, to: stri
   return rows.map(toOperation);
 }
 
+/**
+ * The operations a category total is made of (the rule of the category totals: income or expense of that type, no
+ * debt, no adjustment and no investment CAPITAL), newest first.
+ */
+export async function categoryOperations(db: SQLiteDatabase, categoryId: string, type: 'INCOME' | 'EXPENSE', limit: number) {
+  const rows = await db.getAllAsync<OperationRow>(
+    `SELECT ${OPERATION_COLUMNS} FROM operations
+     WHERE deleted = 0 AND category_id = ? AND type = ? AND debt_id IS NULL AND adjustment = 0
+       AND (investment_action IS NULL OR investment_action <> 'CAPITAL')
+     ORDER BY date DESC, id DESC LIMIT ?`,
+    [categoryId, type, limit],
+  );
+  return rows.map(toOperation);
+}
+
 export async function rangeIncomeExpense(db: SQLiteDatabase, from: string, to: string) {
   const row = await db.getFirstAsync<{ income: number | null; expense: number | null }>(
     `SELECT SUM(CASE WHEN type = 'INCOME' THEN amount_user_amount ELSE 0 END) AS income,
             SUM(CASE WHEN type = 'EXPENSE' THEN amount_user_amount ELSE 0 END) AS expense
      FROM operations
      WHERE deleted = 0 AND type IN ('INCOME', 'EXPENSE') AND debt_id IS NULL AND adjustment = 0
-       AND date >= ? AND date <= ?`,
+       AND (investment_action IS NULL OR investment_action <> 'CAPITAL') AND date >= ? AND date <= ?`,
     [from, to],
   );
   return { income: row?.income ?? 0, expense: row?.expense ?? 0 };
@@ -311,13 +381,14 @@ export async function hasActiveWalletOperations(db: SQLiteDatabase, walletId: st
 export async function walletBalance(
   db: SQLiteDatabase,
   wallet: { id: string; currency: Currency },
-  excludeId?: string,
+  excludeIds: string[] = [],
 ) {
+  const excluded = excludeIds.length ? ` AND id NOT IN (${excludeIds.map(() => '?').join(', ')})` : '';
   const row = await db.getFirstAsync<{ balance: number | null }>(
     `SELECT SUM(CASE WHEN wallet_to_id = ?1 THEN amount_to_amount ELSE 0 END)
           - SUM(CASE WHEN wallet_from_id = ?1 THEN amount_from_amount ELSE 0 END) AS balance
-     FROM operations WHERE deleted = 0 AND (wallet_to_id = ?1 OR wallet_from_id = ?1) AND id <> ?2`,
-    [wallet.id, excludeId ?? ''],
+     FROM operations WHERE deleted = 0 AND (wallet_to_id = ?1 OR wallet_from_id = ?1)${excluded}`,
+    [wallet.id, ...excludeIds],
   );
   return roundHalfUp(row?.balance ?? 0, decimalsOf(wallet.currency));
 }

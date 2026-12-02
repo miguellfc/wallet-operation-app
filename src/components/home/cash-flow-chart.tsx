@@ -1,9 +1,11 @@
-import { useId, useState } from 'react';
+import { BlurTargetView } from 'expo-blur';
+import { useId, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 import Svg, { Circle, Defs, Line, LinearGradient, Path, Stop } from 'react-native-svg';
 
 import { valuesKey } from '@/lib/motion';
 import { smoothAreaPath, smoothPath, type ChartPoint } from '@/components/statistics/smooth-path';
+import { ChartTooltip } from '@/components/ui/chart-tooltip';
 import { FilterChips } from '@/components/ui/filter-chips';
 import { Grow } from '@/components/ui/grow';
 import { Skeleton, SkeletonBars } from '@/components/ui/skeleton';
@@ -64,6 +66,8 @@ type ChartProps = { data: CashFlowData; currencyCode: string };
 function Chart({ data, currencyCode }: ChartProps) {
   const { periods, grouping } = data;
   const id = useId();
+  // What the tooltip blurs behind it (Android only blurs the content of a BlurTargetView).
+  const blurTarget = useRef<ComponentRef<typeof View>>(null);
   const [width, setWidth] = useState(0);
   const [picked, setPicked] = useState<number | null>(null);
   const selected = picked ?? periods.length - 1;
@@ -87,39 +91,41 @@ function Chart({ data, currencyCode }: ChartProps) {
       <View style={styles.chart} onLayout={onLayout}>
         {width > 0 && periods.length > 0 && (
           <>
-            <Grow key={`${data.interval}:${valuesKey(periods.flatMap(period => [period.income, period.expense]))}`}>
-              <Svg width={width} height={CHART_HEIGHT}>
-                <Defs>
-                  <LinearGradient id={`${id}-income`} x1={0} y1={0} x2={0} y2={1}>
-                    <Stop offset={0} stopColor={colors.income} stopOpacity={0.25} />
-                    <Stop offset={1} stopColor={colors.income} stopOpacity={0} />
-                  </LinearGradient>
-                  <LinearGradient id={`${id}-expense`} x1={0} y1={0} x2={0} y2={1}>
-                    <Stop offset={0} stopColor={colors.expense} stopOpacity={0.35} />
-                    <Stop offset={1} stopColor={colors.expense} stopOpacity={0} />
-                  </LinearGradient>
-                </Defs>
-                <Path d={areaPath(expense)} fill={`url(#${id}-expense)`} />
-                <Path d={areaPath(income)} fill={`url(#${id}-income)`} />
-                <Path d={linePath(expense)} stroke={colors.expense} strokeWidth={3} fill="none" />
-                <Path d={linePath(income)} stroke={colors.income} strokeWidth={3} fill="none" />
-                <Line
-                  x1={markerX}
-                  x2={markerX}
-                  y1={Math.min(income[selected].y, expense[selected].y)}
-                  y2={CHART_HEIGHT}
-                  stroke={colors.textMuted}
-                  strokeDasharray="4 4"
-                />
-                <Marker point={expense[selected]} color={colors.expense} />
-                <Marker point={income[selected]} color={colors.income} />
-              </Svg>
-            </Grow>
+            <BlurTargetView ref={blurTarget} style={StyleSheet.absoluteFill}>
+              <Grow key={`${data.interval}:${valuesKey(periods.flatMap(period => [period.income, period.expense]))}`}>
+                <Svg width={width} height={CHART_HEIGHT}>
+                  <Defs>
+                    <LinearGradient id={`${id}-income`} x1={0} y1={0} x2={0} y2={1}>
+                      <Stop offset={0} stopColor={colors.income} stopOpacity={0.25} />
+                      <Stop offset={1} stopColor={colors.income} stopOpacity={0} />
+                    </LinearGradient>
+                    <LinearGradient id={`${id}-expense`} x1={0} y1={0} x2={0} y2={1}>
+                      <Stop offset={0} stopColor={colors.expense} stopOpacity={0.35} />
+                      <Stop offset={1} stopColor={colors.expense} stopOpacity={0} />
+                    </LinearGradient>
+                  </Defs>
+                  <Path d={areaPath(expense)} fill={`url(#${id}-expense)`} />
+                  <Path d={areaPath(income)} fill={`url(#${id}-income)`} />
+                  <Path d={linePath(expense)} stroke={colors.expense} strokeWidth={3} fill="none" />
+                  <Path d={linePath(income)} stroke={colors.income} strokeWidth={3} fill="none" />
+                  <Line
+                    x1={markerX}
+                    x2={markerX}
+                    y1={Math.min(income[selected].y, expense[selected].y)}
+                    y2={CHART_HEIGHT}
+                    stroke={colors.textMuted}
+                    strokeDasharray="4 4"
+                  />
+                  <Marker point={expense[selected]} color={colors.expense} />
+                  <Marker point={income[selected]} color={colors.income} />
+                </Svg>
+              </Grow>
+            </BlurTargetView>
             {current && (
-              <View style={[styles.tooltip, { top: tooltipTop, left: tooltipLeft }]} pointerEvents="none">
+              <ChartTooltip target={blurTarget} style={[styles.tooltip, { top: tooltipTop, left: tooltipLeft }]}>
                 <TooltipRow label="Ingreso:" value={formatAmount(current.income, currencyCode, '', true)} accent />
                 <TooltipRow label="Gasto:" value={formatAmount(current.expense, currencyCode, '', true)} />
-              </View>
+              </ChartTooltip>
             )}
             <View style={StyleSheet.absoluteFill}>
               <View style={styles.hitRow}>
@@ -191,16 +197,7 @@ const styles = themedStyles(() => ({
   chart: { height: CHART_HEIGHT, marginTop: 4, marginHorizontal: 5 },
   hitRow: { flex: 1, flexDirection: 'row' },
   hit: { flex: 1 },
-  tooltip: {
-    position: 'absolute',
-    width: TOOLTIP_WIDTH,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 6,
-    gap: 2,
-    borderRadius: radius.sm,
-    backgroundColor: colors.tooltip,
-    boxShadow: `0px 6px 20px 0px ${colors.shadowTooltip}`,
-  },
+  tooltip: { width: TOOLTIP_WIDTH, paddingHorizontal: spacing.md, paddingVertical: 6, gap: 2 },
   tooltipRow: { flexDirection: 'row', justifyContent: 'space-between' },
   tooltipText: typography.labelLegend,
   axis: { minHeight: 14, marginTop: 13, marginHorizontal: 5 },

@@ -78,6 +78,7 @@ function loadErrorMessage(error: unknown) {
 function actionErrorMessage(error: unknown) {
   if (!(error instanceof ApiError)) return CONNECTION_ERROR;
   if (error.status === 404) return 'Esta operación recurrente ya no existe.';
+  if (error.reference === 'RECURRENCE_COMPLETED_LOCKED') return 'Esta repetición ya finalizó y no se puede cambiar.';
   return 'No se pudo completar la acción. Vuelve a intentarlo.';
 }
 
@@ -308,24 +309,28 @@ export default function RecurrenceDetailScreen() {
                     {error}
                   </Text>
                 )}
-                <View style={styles.buttons}>
-                  <Button label="Editar repetición" onPress={() => setEditing(true)} loading={busy} />
-                  <View style={styles.actions}>
+                {recurrence.completed ? (
+                  <Text style={styles.locked}>Repetición finalizada: queda en tu historial y ya no se puede cambiar.</Text>
+                ) : (
+                  <View style={styles.buttons}>
+                    <Button label="Editar repetición" onPress={() => setEditing(true)} loading={busy} />
+                    <View style={styles.actions}>
+                      {template && (
+                        <View style={styles.action}>
+                          <Button label="Editar operación" variant="outline" onPress={() => editOperation(template._id)} disabled={busy} />
+                        </View>
+                      )}
+                      {!recurrence.completed && (
+                        <View style={styles.action}>
+                          <Button label="Detener" variant="danger" onPress={stop} disabled={busy} />
+                        </View>
+                      )}
+                    </View>
                     {template && (
-                      <View style={styles.action}>
-                        <Button label="Editar operación" variant="outline" onPress={() => editOperation(template._id)} disabled={busy} />
-                      </View>
-                    )}
-                    {!recurrence.completed && (
-                      <View style={styles.action}>
-                        <Button label="Detener" variant="danger" onPress={stop} disabled={busy} />
-                      </View>
+                      <Text style={styles.hint}>Los cambios en la operación se aplican a las próximas ejecuciones.</Text>
                     )}
                   </View>
-                  {template && (
-                    <Text style={styles.hint}>Los cambios en la operación se aplican a las próximas ejecuciones.</Text>
-                  )}
-                </View>
+                )}
               </View>
 
               <Text style={styles.listTitle} accessibilityRole="header">
@@ -431,6 +436,7 @@ const styles = themedStyles(() => ({
   detailLabel: { ...typography.labelOverline, width: 120, maxWidth: '45%', flexShrink: 0, color: colors.textSecondary },
   detailValue: { ...typography.bodyMedium, fontSize: 13, flex: 1, textAlign: 'right', color: colors.textPrimary },
   buttons: { gap: 14, marginTop: spacing.sm },
+  locked: { ...typography.bodyMedium, color: colors.textMuted, textAlign: 'center', marginTop: spacing.sm },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   action: { flexGrow: 1 },
   pressed: { opacity: 0.85 },

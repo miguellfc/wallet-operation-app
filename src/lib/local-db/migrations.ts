@@ -149,6 +149,91 @@ const MIGRATIONS: Migration[] = [
   CREATE INDEX recurrence_operations_operation ON recurrence_operations (operation_id);
 `,
   },
+  {
+    version: 2,
+    sql: `
+  ALTER TABLE operations ADD COLUMN fee_type TEXT CHECK (fee_type IN ('PERCENT', 'FIXED'));
+  ALTER TABLE operations ADD COLUMN fee_value REAL;
+  ALTER TABLE operations ADD COLUMN fee_operation_id TEXT;
+  ALTER TABLE operations ADD COLUMN fee_of TEXT;
+`,
+  },
+  {
+    version: 3,
+    sql: `
+  ALTER TABLE exchange_rates ADD COLUMN mode TEXT NOT NULL DEFAULT 'MANUAL' CHECK (mode IN ('MANUAL', 'AUTO'));
+  ALTER TABLE exchange_rates ADD COLUMN source TEXT;
+  ALTER TABLE exchange_rates ADD COLUMN synced_at TEXT;
+  ALTER TABLE exchange_rates ADD COLUMN notice TEXT;
+
+  CREATE TABLE rate_sync (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    interval_hours INTEGER NOT NULL DEFAULT 24 CHECK (interval_hours IN (1, 6, 12, 24)),
+    last_sync_at TEXT
+  );
+`,
+  },
+  {
+    version: 4,
+    sql: `
+  CREATE TABLE investments (
+    id TEXT PRIMARY KEY NOT NULL,
+    description TEXT NOT NULL,
+    amount REAL NOT NULL,
+    ${currencyColumns('currency')},
+    wallet_id TEXT NOT NULL REFERENCES wallets (id),
+    wallet_name TEXT NOT NULL,
+    date TEXT NOT NULL,
+    profit_type TEXT NOT NULL CHECK (profit_type IN ('PERCENT', 'FIXED')),
+    profit_value REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'COMPLETED')),
+    completion_date TEXT,
+    variation_type TEXT CHECK (variation_type IN ('PERCENT', 'FIXED')),
+    variation_value REAL,
+    expected_profit REAL,
+    result REAL,
+    total REAL,
+    ${auditColumns}
+  );
+
+  CREATE INDEX investments_status_date ON investments (deleted, status, date DESC);
+
+  CREATE TABLE investment_returns (
+    investment_id TEXT NOT NULL REFERENCES investments (id),
+    position INTEGER NOT NULL,
+    wallet_id TEXT NOT NULL REFERENCES wallets (id),
+    wallet_name TEXT NOT NULL,
+    amount REAL NOT NULL,
+    PRIMARY KEY (investment_id, position)
+  );
+
+  ALTER TABLE operations ADD COLUMN investment_id TEXT REFERENCES investments (id);
+  ALTER TABLE operations ADD COLUMN investment_action TEXT CHECK (investment_action IN ('CAPITAL', 'RESULT'));
+
+  CREATE INDEX operations_investment ON operations (investment_id);
+`,
+  },
+  {
+    version: 5,
+    sql: `
+  CREATE TABLE investment_payouts (
+    id TEXT PRIMARY KEY NOT NULL,
+    investment_id TEXT NOT NULL REFERENCES investments (id),
+    position INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    wallet_id TEXT NOT NULL REFERENCES wallets (id),
+    wallet_name TEXT NOT NULL,
+    amount REAL NOT NULL,
+    capital REAL NOT NULL,
+    result REAL NOT NULL
+  );
+
+  CREATE UNIQUE INDEX investment_payouts_position ON investment_payouts (investment_id, position);
+
+  ALTER TABLE investments ADD COLUMN received REAL;
+  ALTER TABLE operations ADD COLUMN investment_payout TEXT;
+`,
+  },
 ];
 
 export async function migrate(db: SQLiteDatabase) {

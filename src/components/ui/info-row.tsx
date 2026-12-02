@@ -12,6 +12,8 @@ type InfoRowProps = {
   detail: string;
   amount: string;
   caption?: string;
+  /** Dims the row for finished items (paid debts, completed investments) shown as history. */
+  muted?: boolean;
   accessibilityLabel: string;
   onPress?: () => void;
 };
@@ -24,6 +26,7 @@ export function InfoRow({
   detail,
   amount,
   caption,
+  muted,
   accessibilityLabel,
   onPress,
 }: InfoRowProps) {
@@ -33,7 +36,7 @@ export function InfoRow({
       onPress={onPress}
       accessibilityRole={onPress ? 'button' : undefined}
       accessibilityLabel={accessibilityLabel}
-      style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
+      style={({ pressed }) => [styles.row, muted && styles.muted, pressed && styles.pressed]}>
       <View style={[styles.iconBox, { backgroundColor: iconBackground }]}>
         <CategoryIcon name={icon} color={iconColor} />
       </View>
@@ -67,6 +70,7 @@ const styles = themedStyles(() => ({
     gap: spacing.md,
   },
   pressed: { opacity: 0.85 },
+  muted: { opacity: 0.55 },
   iconBox: { width: 36, height: 36, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center' },
   content: { flex: 1, flexShrink: 1, gap: 2 },
   title: { ...typography.bodyMedium, color: colors.textPrimary },

@@ -1,8 +1,14 @@
-type DefaultCategory = { name: string; type: 'INCOME' | 'EXPENSE'; color: string; system?: boolean };
+type DefaultCategory = { name: string; type: 'INCOME' | 'EXPENSE'; color: string; icon?: string; system?: boolean };
 
 export const LOAN_CATEGORY_NAME = 'Préstamo';
 
 export const ADJUSTMENT_CATEGORY_NAME = 'Ajuste';
+
+export const FEE_CATEGORY_NAME = 'Comisión';
+
+export const TRANSFER_FEE_DESCRIPTION = 'Comisión de transferencia';
+
+export const INVESTMENT_CATEGORY_NAME = 'Inversión';
 
 const BASE_CATEGORIES: DefaultCategory[] = [
   { name: 'Reembolso', type: 'INCOME', color: '#0FFBFF' },
@@ -32,6 +38,9 @@ const SYSTEM_CATEGORIES: DefaultCategory[] = [
   { name: LOAN_CATEGORY_NAME, type: 'EXPENSE', color: '#6C5CE7', system: true },
   { name: ADJUSTMENT_CATEGORY_NAME, type: 'INCOME', color: '#8F909D', system: true },
   { name: ADJUSTMENT_CATEGORY_NAME, type: 'EXPENSE', color: '#8F909D', system: true },
+  { name: FEE_CATEGORY_NAME, type: 'EXPENSE', color: '#F99799', system: true },
+  { name: INVESTMENT_CATEGORY_NAME, type: 'INCOME', color: '#FFC313', icon: 'Inversiones', system: true },
+  { name: INVESTMENT_CATEGORY_NAME, type: 'EXPENSE', color: '#FFC313', icon: 'Inversiones', system: true },
 ];
 
 export const DEFAULT_CATEGORIES = [...BASE_CATEGORIES, ...SYSTEM_CATEGORIES];

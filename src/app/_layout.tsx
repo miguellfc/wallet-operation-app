@@ -22,6 +22,7 @@ import { restoreLocalProfile } from '@/features/auth/local-profile';
 import { restoreSession } from '@/features/auth/session';
 import { restoreLock, watchAppState } from '@/features/lock/lock-store';
 import { isLocal } from '@/lib/data-source';
+import { runDueRateSync } from '@/lib/local-db/exchange-rates';
 import { runDueRecurrences } from '@/lib/local-db/recurrences';
 import { colors, fonts } from '@/theme';
 import { useThemeName } from '@/features/theme/theme-store';
@@ -33,11 +34,15 @@ const restoreLocal = async () => {
   const profile = await restoreLocalProfile();
   await restoreLock(profile !== null);
   if (profile) await runDueRecurrences().catch(() => 0);
+  // Automatic rates refresh in the background: the app doesn't wait for them.
+  if (profile) runDueRateSync().catch(() => null);
 };
 
 const watchRecurrences = () => {
   const subscription = AppState.addEventListener('change', state => {
-    if (state === 'active') runDueRecurrences().catch(() => 0);
+    if (state !== 'active') return;
+    runDueRecurrences().catch(() => 0);
+    runDueRateSync().catch(() => null);
   });
   return () => subscription.remove();
 };

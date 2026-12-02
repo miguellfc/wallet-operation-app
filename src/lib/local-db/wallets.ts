@@ -9,7 +9,7 @@ import { ApiError } from '@/lib/api';
 import { findOrCreateAdjustmentCategory } from './categories';
 import { findLocalCurrency } from './currencies';
 import { getDatabase } from './database';
-import { convert, findRate, insertRate } from './exchange-rates';
+import { convert, findRate, insertRate, resolveRate, type ResolvedRate } from './exchange-rates';
 import { newId } from './ids';
 import { assertAmountDecimals, decimalsOf, notFound, roundHalfUp } from './money';
 import {
@@ -25,7 +25,8 @@ import {
   walletOperationsSince,
   type WalletSnapshot,
 } from './operations';
-import { requireProfile, type LocalProfile } from './profile';
+import { profileOf, requireProfile, type LocalProfile } from './profile';
+import { dataChanged, runExclusive } from './queue';
 
 type WalletRow = {
   id: string;
@@ -94,18 +95,60 @@ function resolveCurrency(code: string, type?: Currency['type']) {
   return currency;
 }
 
-async function ensureExchangeRate(db: SQLiteDatabase, currency: Currency, profile: LocalProfile, exchangeRate?: number) {
-  if (currency.code === profile.currency.code) return;
-  if ((await findRate(db, currency.code, profile.currency.code)) !== null) return;
-  if (exchangeRate === undefined) throw new ApiError(400, 'EXCHANGE_RATE_REQUIRED');
-  await insertRate(db, currency, exchangeRate, profile.currency.code);
+type RateFields = Pick<NewWallet, 'exchangeRate' | 'exchangeRateMode' | 'exchangeRateSource'>;
+
+/**
+ * The rate the wallet needs, read before its turn: an AUTO rate asks its
+ * source, so a failure leaves nothing saved and no network call runs inside
+ * the turn. `null` when the wallet needs no new rate.
+ */
+async function prepareExchangeRate(
+  db: SQLiteDatabase,
+  currency: Currency,
+  profile: LocalProfile,
+  { exchangeRate, exchangeRateMode, exchangeRateSource }: RateFields,
+): Promise<ResolvedRate | null> {
+  if (currency.code === profile.currency.code) return null;
+  if ((await findRate(db, currency.code, profile.currency.code)) !== null) return null;
+  if (exchangeRateMode !== 'AUTO' && exchangeRate === undefined) throw new ApiError(400, 'EXCHANGE_RATE_REQUIRED');
+  return resolveRate(
+    { mode: exchangeRateMode ?? 'MANUAL', exchangeRate, source: exchangeRateSource },
+    currency.code,
+    profile.currency.code,
+  );
 }
 
-async function createOpening(db: SQLiteDatabase, wallet: WalletSnapshot, amount: number, date: string, profile: LocalProfile) {
+async function ensureExchangeRate(db: SQLiteDatabase, currency: Currency, profile: LocalProfile, rate: ResolvedRate | null) {
+  if (currency.code === profile.currency.code) return;
+  if ((await findRate(db, currency.code, profile.currency.code)) !== null) return;
+  if (!rate) throw dataChanged();
+  await insertRate(db, currency, rate, profile.currency.code);
+}
+
+/**
+ * Operation dates hold the local wall time written as UTC (what the forms send), not the real instant. `instant` is a
+ * real instant such as the wallet's `created_at`, so it is moved to that convention before it becomes a date.
+ */
+const toWallTime = (instant: string) => {
+  const date = new Date(instant);
+  return new Date(
+    Date.UTC(
+      date.getFullYear(),
+      date.getMonth(),
+      date.getDate(),
+      date.getHours(),
+      date.getMinutes(),
+      date.getSeconds(),
+      date.getMilliseconds(),
+    ),
+  ).toISOString();
+};
+
+async function createOpening(db: SQLiteDatabase, wallet: WalletSnapshot, amount: number, instant: string, profile: LocalProfile) {
   const conversion = await convert(db, amount, wallet.currency.code, profile.currency, profile.currency);
   await insertOperation(db, {
     type: 'OPENING',
-    date,
+    date: toWallTime(instant),
     to: { wallet, amount },
     user: { currency: profile.currency.code, amount: conversion.baseAmount, rateTo: conversion.fromRate },
   });
@@ -172,13 +215,12 @@ export async function getWalletDetail(id: string, size: number): Promise<WalletD
 }
 
 export async function deleteWallet(id: string) {
-  const db = await getDatabase();
-  const row = await findWalletRow(db, id);
-  if ((await walletBalance(db, { id, currency: currencyOf(row) })) !== 0) {
-    throw new ApiError(409, 'WALLET_BALANCE_NOT_ZERO');
-  }
-  const now = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
+  await runExclusive(async db => {
+    const row = await findWalletRow(db, id);
+    if ((await walletBalance(db, { id, currency: currencyOf(row) })) !== 0) {
+      throw new ApiError(409, 'WALLET_BALANCE_NOT_ZERO');
+    }
+    const now = new Date().toISOString();
     await db.runAsync('UPDATE wallets SET deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ? AND deleted = 0', [
       now,
       now,
@@ -193,14 +235,17 @@ export async function getWalletOperationsSince(id: string, from: string) {
   return walletOperationsSince(db, id, from);
 }
 
-export async function createWallet({ exchangeRate, ...input }: NewWallet) {
+export async function createWallet({ exchangeRate, exchangeRateMode, exchangeRateSource, ...input }: NewWallet) {
   const [db, profile] = await Promise.all([getDatabase(), requireProfile()]);
   const currency = resolveCurrency(input.currency, input.currencyType);
   if (input.initAmount > 0) assertAmountDecimals(input.initAmount, currency);
+  const rate = await prepareExchangeRate(db, currency, profile, { exchangeRate, exchangeRateMode, exchangeRateSource });
   const id = newId();
-  const now = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
-    await ensureExchangeRate(db, currency, profile, exchangeRate);
+  await runExclusive(async db => {
+    const user = await profileOf(db);
+    if (user.currency.code !== profile.currency.code) throw dataChanged();
+    await ensureExchangeRate(db, currency, user, rate);
+    const now = new Date().toISOString();
     await db.runAsync(
       `INSERT INTO wallets (id, name, type, color, icon, excluded, currency_code, currency_name, currency_symbol, currency_type, init_amount, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -222,14 +267,19 @@ export async function createWallet({ exchangeRate, ...input }: NewWallet) {
     );
     if (input.initAmount > 0) {
       const wallet = { id, name: input.name, excluded: input.excluded, currency };
-      await createOpening(db, wallet, input.initAmount, now, profile);
+      await createOpening(db, wallet, input.initAmount, now, user);
     }
   });
   return { _id: id };
 }
 
-export async function updateWallet(id: string, { exchangeRate, currency: code, currencyType, ...changes }: WalletChanges) {
-  const [db, profile] = await Promise.all([getDatabase(), requireProfile()]);
+type WalletUpdate = Omit<WalletChanges, 'exchangeRate' | 'exchangeRateMode' | 'exchangeRateSource'>;
+
+async function planWalletUpdate(
+  db: SQLiteDatabase,
+  id: string,
+  { currency: code, currencyType, ...changes }: WalletUpdate,
+) {
   const current = await findWalletRow(db, id);
   const currency = code ? resolveCurrency(code, currencyType) : currencyOf(current);
   const currencyChanged = currency.code !== current.currency_code;
@@ -252,9 +302,27 @@ export async function updateWallet(id: string, { exchangeRate, currency: code, c
     currency_type: currency.type,
     init_amount: initAmount,
   };
+  return { current, currency, currencyChanged, initAmount, amountChanged, next };
+}
 
-  await db.withTransactionAsync(async () => {
-    if (currencyChanged) await ensureExchangeRate(db, currency, profile, exchangeRate);
+export async function updateWallet(
+  id: string,
+  { exchangeRate, exchangeRateMode, exchangeRateSource, ...update }: WalletChanges,
+) {
+  const [db, profile] = await Promise.all([getDatabase(), requireProfile()]);
+  const before = await planWalletUpdate(db, id, update);
+  const rate = before.currencyChanged
+    ? await prepareExchangeRate(db, before.currency, profile, { exchangeRate, exchangeRateMode, exchangeRateSource })
+    : null;
+
+  await runExclusive(async db => {
+    const user = await profileOf(db);
+    const plan = await planWalletUpdate(db, id, update);
+    const { current, currency, currencyChanged, initAmount, amountChanged, next } = plan;
+    if (user.currency.code !== profile.currency.code || current.currency_code !== before.current.currency_code) {
+      throw dataChanged();
+    }
+    if (currencyChanged) await ensureExchangeRate(db, currency, user, rate);
     const opening = await findOpening(db, id);
     const rebuild = initAmount > 0 && (currencyChanged || (amountChanged && !opening));
 
@@ -279,14 +347,14 @@ export async function updateWallet(id: string, { exchangeRate, currency: code, c
 
     if (rebuild) {
       await removeOpening(db, id);
-      await createOpening(db, snapshotOf(next), initAmount, current.created_at, profile);
+      await createOpening(db, snapshotOf(next), initAmount, current.created_at, user);
     } else if (initAmount === 0 && opening) {
       await removeOpening(db, id);
     } else if (amountChanged && opening) {
       const rate = opening.rate_to ?? 1;
       await db.runAsync(
         'UPDATE operations SET amount_to_amount = ?, amount_user_amount = ?, updated_at = ? WHERE id = ?',
-        [initAmount, roundHalfUp(initAmount / rate, decimalsOf(profile.currency)), new Date().toISOString(), opening.id],
+        [initAmount, roundHalfUp(initAmount / rate, decimalsOf(user.currency)), new Date().toISOString(), opening.id],
       );
     }
   });
@@ -294,20 +362,19 @@ export async function updateWallet(id: string, { exchangeRate, currency: code, c
 }
 
 export async function adjustWalletBalance(id: string, balance: number, date: string) {
-  const [db, profile] = await Promise.all([getDatabase(), requireProfile()]);
-  const row = await findWalletRow(db, id);
-  const wallet = snapshotOf(row);
-  assertAmountDecimals(Math.abs(balance), wallet.currency);
-  const remaining = roundHalfUp((await walletBalance(db, wallet)) - balance, decimalsOf(wallet.currency));
-  if (remaining === 0) throw new ApiError(400, 'BALANCE_UNCHANGED');
+  return runExclusive(async db => {
+    const profile = await profileOf(db);
+    const row = await findWalletRow(db, id);
+    const wallet = snapshotOf(row);
+    assertAmountDecimals(Math.abs(balance), wallet.currency);
+    const remaining = roundHalfUp((await walletBalance(db, wallet)) - balance, decimalsOf(wallet.currency));
+    if (remaining === 0) throw new ApiError(400, 'BALANCE_UNCHANGED');
 
-  const isIncome = remaining < 0;
-  const amount = Math.abs(remaining);
-  let operationId = '';
-  await db.withTransactionAsync(async () => {
+    const isIncome = remaining < 0;
+    const amount = Math.abs(remaining);
     const category = await findOrCreateAdjustmentCategory(db, isIncome ? 'INCOME' : 'EXPENSE');
     const conversion = await convert(db, amount, wallet.currency.code, profile.currency, profile.currency);
-    operationId = await insertOperation(db, {
+    const operationId = await insertOperation(db, {
       type: isIncome ? 'INCOME' : 'EXPENSE',
       date,
       description: 'Reajuste de saldo',
@@ -320,6 +387,6 @@ export async function adjustWalletBalance(id: string, balance: number, date: str
       category: { id: category._id, name: category.name, color: category.color, icon: category.icon },
       adjustment: true,
     });
+    return { _id: operationId };
   });
-  return { _id: operationId };
 }

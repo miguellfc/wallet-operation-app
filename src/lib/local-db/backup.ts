@@ -1,17 +1,22 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-import { getDatabase } from './database';
+import { runExclusive } from './queue';
 
 type Row = Record<string, string | number | null>;
 
 type Doc = Record<string, unknown>;
 
-const FORMAT = { app: 'cashen', version: 1 } as const;
+const FORMAT = { app: 'cashen', version: 2 } as const;
+
+const VERSION_WITHOUT_INVESTMENTS = 1;
 
 const TABLES_TO_CLEAR = [
   'recurrence_operations',
   'recurrences',
   'operations',
+  'investment_returns',
+  'investment_payouts',
+  'investments',
   'debts',
   'exchange_rates',
   'categories',
@@ -126,6 +131,10 @@ const rateToDoc = (row: Row) =>
     currency: currencyOf(row, 'currency'),
     exchangeRate: row.exchange_rate,
     targetCurrency: row.target_currency,
+    mode: row.mode,
+    source: row.source,
+    syncedAt: row.synced_at,
+    notice: row.notice,
     ...audit(row),
   });
 
@@ -134,6 +143,11 @@ const rateFromDoc = (doc: Doc) => ({
   ...currencyColumns('currency', doc.currency),
   exchange_rate: num(doc.exchangeRate),
   target_currency: text(doc.targetCurrency),
+  // Backups made before the automatic mode have no mode: they are manual.
+  mode: doc.mode === 'AUTO' ? 'AUTO' : 'MANUAL',
+  source: doc.mode === 'AUTO' ? text(doc.source) : null,
+  synced_at: text(doc.syncedAt),
+  notice: text(doc.notice),
   ...auditColumns(doc),
 });
 
@@ -208,7 +222,16 @@ const operationToDoc = (row: Row) =>
         : compact({ id: row.category_id, name: row.category_name, color: row.category_color, icon: row.category_icon }),
     wallets: compact({ from: sideToDoc(row, 'from'), to: sideToDoc(row, 'to') }),
     debt: row.debt_id === null ? undefined : { id: row.debt_id, action: row.debt_action, amount: row.debt_amount },
+    investment:
+      row.investment_id === null
+        ? undefined
+        : compact({ id: row.investment_id, action: row.investment_action, payout: row.investment_payout }),
     adjustment: bool(row.adjustment) || undefined,
+    fee:
+      row.fee_type === null
+        ? undefined
+        : compact({ type: row.fee_type, value: row.fee_value, operation: row.fee_operation_id }),
+    feeOf: row.fee_of,
     ...audit(row),
   });
 
@@ -232,6 +255,8 @@ const operationFromDoc = (doc: Doc) => {
   const wallets = (doc.wallets ?? {}) as Doc;
   const category = (doc.category ?? null) as Doc | null;
   const debt = (doc.debt ?? null) as Doc | null;
+  const investment = (doc.investment ?? null) as Doc | null;
+  const fee = (doc.fee ?? null) as Doc | null;
   return {
     id: text(doc._id),
     type: text(doc.type),
@@ -250,7 +275,14 @@ const operationFromDoc = (doc: Doc) => {
     debt_id: text(debt?.id),
     debt_action: text(debt?.action),
     debt_amount: num(debt?.amount),
+    investment_id: text(investment?.id),
+    investment_action: text(investment?.action),
+    investment_payout: text(investment?.payout),
     adjustment: doc.adjustment ? 1 : 0,
+    fee_type: text(fee?.type),
+    fee_value: num(fee?.value),
+    fee_operation_id: text(fee?.operation),
+    fee_of: text(doc.feeOf),
     ...auditColumns(doc),
   };
 };
@@ -301,23 +333,133 @@ const recurrenceFromDoc = (doc: Doc) => {
   };
 };
 
+const payoutToDoc = (item: Row) => ({
+  _id: item.id,
+  date: item.date,
+  wallet: { id: item.wallet_id, name: item.wallet_name },
+  amount: item.amount,
+  capital: item.capital,
+  result: item.result,
+});
+
+const investmentToDoc = (row: Row, returns: Row[], payouts: Row[]) =>
+  compact({
+    _id: row.id,
+    description: row.description,
+    amount: row.amount,
+    currency: currencyOf(row, 'currency'),
+    wallet: { id: row.wallet_id, name: row.wallet_name },
+    date: row.date,
+    profit: { type: row.profit_type, value: row.profit_value },
+    status: row.status,
+    payouts: payouts.length ? payouts.map(payoutToDoc) : undefined,
+    completion:
+      row.status === 'COMPLETED'
+        ? compact({
+            date: row.completion_date,
+            variation:
+              row.variation_type === null && row.variation_value === null
+                ? undefined
+                : { type: row.variation_type, value: row.variation_value },
+            expectedProfit: row.expected_profit,
+            result: row.result,
+            total: row.total,
+            received: row.received,
+            returns: returns.map(item => ({
+              wallet: { id: item.wallet_id, name: item.wallet_name },
+              amount: item.amount,
+            })),
+          })
+        : undefined,
+    ...audit(row),
+  });
+
+const investmentFromDoc = (doc: Doc) => {
+  const wallet = (doc.wallet ?? {}) as Doc;
+  const profit = (doc.profit ?? {}) as Doc;
+  const completion = (doc.completion ?? null) as Doc | null;
+  const variation = (completion?.variation ?? null) as Doc | null;
+  return {
+    id: text(doc._id),
+    description: text(doc.description),
+    amount: num(doc.amount),
+    ...currencyColumns('currency', doc.currency),
+    wallet_id: text(wallet.id),
+    wallet_name: text(wallet.name),
+    date: text(doc.date),
+    profit_type: text(profit.type),
+    profit_value: num(profit.value),
+    status: text(doc.status),
+    completion_date: text(completion?.date),
+    variation_type: text(variation?.type),
+    variation_value: num(variation?.value),
+    expected_profit: num(completion?.expectedProfit),
+    result: num(completion?.result),
+    total: num(completion?.total),
+    received: num(completion?.received),
+    ...auditColumns(doc),
+  };
+};
+
+const investmentPayoutsFromDoc = (doc: Doc) => {
+  const payouts = Array.isArray(doc.payouts) ? (doc.payouts as Doc[]) : [];
+  return payouts.map((item, position) => {
+    const wallet = (item.wallet ?? {}) as Doc;
+    return {
+      id: text(item._id),
+      investment_id: text(doc._id),
+      position,
+      date: text(item.date),
+      wallet_id: text(wallet.id),
+      wallet_name: text(wallet.name),
+      amount: num(item.amount),
+      capital: num(item.capital),
+      result: num(item.result),
+    };
+  });
+};
+
+const investmentReturnsFromDoc = (doc: Doc) => {
+  const completion = (doc.completion ?? {}) as Doc;
+  const returns = Array.isArray(completion.returns) ? (completion.returns as Doc[]) : [];
+  return returns.map((item, position) => {
+    const wallet = (item.wallet ?? {}) as Doc;
+    return {
+      investment_id: text(doc._id),
+      position,
+      wallet_id: text(wallet.id),
+      wallet_name: text(wallet.name),
+      amount: num(item.amount),
+    };
+  });
+};
+
 const all = (db: SQLiteDatabase, table: string) => db.getAllAsync<Row>(`SELECT * FROM ${table} ORDER BY rowid`);
 
 export async function exportBackup() {
-  const db = await getDatabase();
-  const [profile, wallets, categories, rates, debts, operations, recurrences, links] = await Promise.all([
-    db.getFirstAsync<Row>('SELECT * FROM profile WHERE id = 1'),
-    all(db, 'wallets'),
-    all(db, 'categories'),
-    all(db, 'exchange_rates'),
-    all(db, 'debts'),
-    all(db, 'operations'),
-    all(db, 'recurrences'),
-    db.getAllAsync<Row>('SELECT recurrence_id, operation_id FROM recurrence_operations ORDER BY recurrence_id, position'),
-  ]);
+  const [profile, wallets, categories, rates, debts, operations, recurrences, links, investments, returns, payouts] =
+    await runExclusive(db =>
+      Promise.all([
+        db.getFirstAsync<Row>('SELECT * FROM profile WHERE id = 1'),
+        all(db, 'wallets'),
+        all(db, 'categories'),
+        all(db, 'exchange_rates'),
+        all(db, 'debts'),
+        all(db, 'operations'),
+        all(db, 'recurrences'),
+        db.getAllAsync<Row>(
+          'SELECT recurrence_id, operation_id FROM recurrence_operations ORDER BY recurrence_id, position',
+        ),
+        all(db, 'investments'),
+        db.getAllAsync<Row>('SELECT * FROM investment_returns ORDER BY investment_id, position'),
+        db.getAllAsync<Row>('SELECT * FROM investment_payouts ORDER BY investment_id, position'),
+      ]),
+    );
   if (!profile) throw new InvalidBackupError();
   const operationsOf = (id: unknown) =>
     links.filter(link => link.recurrence_id === id).map(link => String(link.operation_id));
+  const returnsOf = (id: unknown) => returns.filter(item => item.investment_id === id);
+  const payoutsOf = (id: unknown) => payouts.filter(item => item.investment_id === id);
   const backup = {
     ...FORMAT,
     exportedAt: new Date().toISOString(),
@@ -332,6 +474,7 @@ export async function exportBackup() {
     categories: categories.map(categoryToDoc),
     currencyExchanges: rates.map(rateToDoc),
     debts: debts.map(debtToDoc),
+    investments: investments.map(row => investmentToDoc(row, returnsOf(row.id), payoutsOf(row.id))),
     operations: operations.map(operationToDoc),
     recurrences: recurrences.map(row => recurrenceToDoc(row, operationsOf(row.id))),
   };
@@ -351,6 +494,26 @@ const listOf = (value: unknown) => {
   return value as Doc[];
 };
 
+const finite = (value: unknown) => typeof value === 'number' && Number.isFinite(value);
+
+const hasCompletion = (doc: Doc) => {
+  if (doc?.status !== 'COMPLETED') return true;
+  const completion = (doc.completion ?? null) as Doc | null;
+  if (!completion || text(completion.date) === null) return false;
+  if (!finite(completion.expectedProfit) || !finite(completion.result) || !finite(completion.total)) return false;
+  const variation = (completion.variation ?? null) as Doc | null;
+  if (variation && (text(variation.type) === null || !finite(variation.value))) return false;
+  const returns = completion.returns;
+  const received = finite(completion.received) ? (completion.received as number) : 0;
+  return (completion.total as number) <= received || (Array.isArray(returns) && returns.length > 0);
+};
+
+const investmentsOf = (value: unknown) => {
+  const investments = listOf(value);
+  if (!investments.every(hasCompletion)) throw new InvalidBackupError();
+  return investments;
+};
+
 export function parseBackup(content: string) {
   let data: Doc;
   try {
@@ -358,7 +521,8 @@ export function parseBackup(content: string) {
   } catch {
     throw new InvalidBackupError();
   }
-  if (!data || data.app !== FORMAT.app || data.version !== FORMAT.version) throw new InvalidBackupError();
+  const knownVersion = data?.version === FORMAT.version || data?.version === VERSION_WITHOUT_INVESTMENTS;
+  if (!data || data.app !== FORMAT.app || !knownVersion) throw new InvalidBackupError();
   const user = (data.user ?? null) as Doc | null;
   const currency = (user?.currency ?? null) as Doc | null;
   if (!user?.firstName || !user.lastName || !currency?.code || !currency.type) throw new InvalidBackupError();
@@ -368,6 +532,7 @@ export function parseBackup(content: string) {
     categories: listOf(data.categories),
     currencyExchanges: listOf(data.currencyExchanges),
     debts: listOf(data.debts),
+    investments: data.version === VERSION_WITHOUT_INVESTMENTS ? [] : investmentsOf(data.investments),
     operations: listOf(data.operations),
     recurrences: listOf(data.recurrences),
   };
@@ -375,9 +540,8 @@ export function parseBackup(content: string) {
 
 export async function importBackup(content: string) {
   const backup = parseBackup(content);
-  const db = await getDatabase();
   const now = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
+  await runExclusive(async db => {
     for (const table of TABLES_TO_CLEAR) await db.runAsync(`DELETE FROM ${table}`);
     await insertRow(db, 'profile', {
       id: 1,
@@ -391,6 +555,11 @@ export async function importBackup(content: string) {
     for (const doc of backup.categories) await insertRow(db, 'categories', categoryFromDoc(doc));
     for (const doc of backup.currencyExchanges) await insertRow(db, 'exchange_rates', rateFromDoc(doc));
     for (const doc of backup.debts) await insertRow(db, 'debts', debtFromDoc(doc));
+    for (const doc of backup.investments) {
+      await insertRow(db, 'investments', investmentFromDoc(doc));
+      for (const row of investmentReturnsFromDoc(doc)) await insertRow(db, 'investment_returns', row);
+      for (const row of investmentPayoutsFromDoc(doc)) await insertRow(db, 'investment_payouts', row);
+    }
     for (const doc of backup.operations) await insertRow(db, 'operations', operationFromDoc(doc));
     for (const doc of backup.recurrences) {
       await insertRow(db, 'recurrences', recurrenceFromDoc(doc));

@@ -22,6 +22,10 @@ import { RevealScrollView } from '@/components/ui/scroll-reveal';
 import { Skeleton, SkeletonForm } from '@/components/ui/skeleton';
 import type { Currency } from '@/features/currencies/currency-api';
 import { CurrencySheet } from '@/features/currencies/currency-sheet';
+import type { RateMode } from '@/features/currencies/exchange-api';
+import { rateSourceErrorMessage, sourceLabel } from '@/features/currencies/rate-labels';
+import { useRateSources } from '@/features/currencies/use-rate-sources';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { createWallet, loadWalletForm } from '@/features/wallets/wallet-form-api';
 import { loadWallet, updateWallet } from '@/features/wallets/wallets-api';
 import {
@@ -47,9 +51,18 @@ const GLOWS = [
   { left: '72%', top: '56%' },
 ] as const;
 
+const RATE_MODE_OPTIONS: { value: RateMode; label: string }[] = [
+  { value: 'MANUAL', label: 'Manual' },
+  { value: 'AUTO', label: 'Automática' },
+];
+
 function saveErrorMessage(error: unknown, currency: string) {
+  const sourceError = rateSourceErrorMessage(error);
+  if (sourceError) return sourceError;
   if (!(error instanceof ApiError)) return 'No se pudo conectar con el servidor. Revisa tu conexión y vuelve a intentarlo.';
   if (error.reference === 'EXCHANGE_RATE_REQUIRED') return `Falta la tasa de cambio de ${currency}.`;
+  if (error.reference === 'LOCAL_DATA_CHANGED')
+    return 'Los datos han cambiado mientras se guardaba. Vuelve a intentarlo.';
   if (error.reference === 'WALLET_HAS_OPERATIONS')
     return 'No puedes cambiar la moneda: la billetera ya tiene operaciones.';
   if (error.reference === 'AMOUNT_DECIMALS_EXCEEDED')
@@ -93,6 +106,8 @@ export default function AddWalletScreen() {
   const [currency, setCurrency] = useState<Currency>();
   const [initAmount, setInitAmount] = useState('');
   const [rate, setRate] = useState('');
+  const [rateMode, setRateMode] = useState<RateMode>('MANUAL');
+  const [prefilledFor, setPrefilledFor] = useState<string | null>(null);
   const [color, setColor] = useState(DEFAULT_WALLET_COLOR);
   const [icon, setIcon] = useState(DEFAULT_WALLET_ICON);
   const [excluded, setExcluded] = useState(false);
@@ -110,6 +125,8 @@ export default function AddWalletScreen() {
       setCurrency(editing.currency);
       setInitAmount(editing.initAmount ? String(editing.initAmount) : '');
       setRate('');
+      setRateMode('MANUAL');
+      setPrefilledFor(null);
       setColor(editing.color);
       setIcon(editing.icon);
       setExcluded(editing.excluded);
@@ -120,6 +137,8 @@ export default function AddWalletScreen() {
       setCurrency(undefined);
       setInitAmount('');
       setRate('');
+      setRateMode('MANUAL');
+      setPrefilledFor(null);
       setColor(DEFAULT_WALLET_COLOR);
       setIcon(DEFAULT_WALLET_ICON);
       setExcluded(false);
@@ -136,13 +155,26 @@ export default function AddWalletScreen() {
   const rateNeeded = !!selectedCurrency && !sameCurrency && existingRate === undefined;
   const parsedRate = Number(rate);
   const validRate = rate !== '' && Number.isFinite(parsedRate) && parsedRate > 0;
-  const complete = name.trim() !== '' && !!selectedCurrency && (!rateNeeded || validRate);
+  // The new rate starts with the value of the default source and can be automatic.
+  const sources = useRateSources(rateNeeded ? code : null);
+  const autoSource = sources?.[0] ?? null;
+  const autoRate = rateNeeded && rateMode === 'AUTO';
+  if (rateNeeded && sources && prefilledFor !== code) {
+    setPrefilledFor(code);
+    if (rate === '' && autoSource?.rate) setRate(String(autoSource.rate));
+  }
+  const rateReady = autoRate ? autoSource?.rate != null : validRate;
+  const complete = name.trim() !== '' && !!selectedCurrency && (!rateNeeded || rateReady);
 
   const rateHint = sameCurrency
     ? null
     : existingRate !== undefined
       ? `Se usará tu tasa actual: 1 ${userCode} = ${existingRate} ${code}.`
-      : `Cuántos ${code} equivalen a 1 ${userCode}.`;
+      : autoRate
+        ? autoSource?.rate != null
+          ? `Tasa automática: 1 ${userCode} = ${autoSource.rate} ${code} · Fuente: ${sourceLabel(autoSource.source)}.`
+          : 'La fuente no respondió. Vuelve a intentarlo o usa una tasa manual.'
+        : `Cuántos ${code} equivalen a 1 ${userCode}.`;
 
   const typeLabel = WALLET_TYPES.find(item => item.value === type)?.label;
   const iconLabel = WALLET_ICON_OPTIONS.find(item => item.value === icon)?.label ?? icon;
@@ -150,6 +182,7 @@ export default function AddWalletScreen() {
   const chooseCurrency = (next: Currency) => {
     setCurrency(next);
     setRate('');
+    setRateMode('MANUAL');
     setError(null);
     if (initAmount !== '') setInitAmount(String(roundTo(Number(initAmount), currencyDecimals(next.code, next.type))));
   };
@@ -160,11 +193,19 @@ export default function AddWalletScreen() {
     setCurrency(undefined);
     setInitAmount('');
     setRate('');
+    setRateMode('MANUAL');
+    setPrefilledFor(null);
     setColor(DEFAULT_WALLET_COLOR);
     setIcon(DEFAULT_WALLET_ICON);
     setExcluded(false);
     setError(null);
   };
+
+  const rateFields = !rateNeeded
+    ? {}
+    : autoRate
+      ? { exchangeRateMode: 'AUTO' as const, exchangeRateSource: autoSource?.source }
+      : { exchangeRateMode: 'MANUAL' as const, exchangeRate: parsedRate };
 
   const save = async () => {
     if (!complete || !selectedCurrency || saving) return;
@@ -183,7 +224,7 @@ export default function AddWalletScreen() {
           ...(currencyChanged && {
             currency: selectedCurrency.code,
             currencyType: selectedCurrency.type,
-            exchangeRate: rateNeeded ? parsedRate : undefined,
+            ...rateFields,
           }),
         });
         router.dismissTo({ pathname: '/wallet-detail', params: { id: editing._id, at: String(Date.now()) } } as Href);
@@ -195,7 +236,7 @@ export default function AddWalletScreen() {
         currency: selectedCurrency.code,
         currencyType: selectedCurrency.type,
         initAmount: initAmount === '' ? 0 : Number(initAmount),
-        exchangeRate: rateNeeded ? parsedRate : undefined,
+        ...rateFields,
         color,
         icon,
         excluded,
@@ -264,7 +305,7 @@ export default function AddWalletScreen() {
                     }}
                   />
                 </View>
-                {rateNeeded && (
+                {rateNeeded && !autoRate && (
                   <View style={styles.half}>
                     <AmountField
                       label="Tasa de cambio"
@@ -278,6 +319,21 @@ export default function AddWalletScreen() {
                   </View>
                 )}
               </View>
+              {rateNeeded && !!sources?.length && (
+                <View style={styles.rateMode}>
+                  <Text style={styles.label}>Tasa de cambio</Text>
+                  <SegmentedControl
+                    options={RATE_MODE_OPTIONS}
+                    value={rateMode}
+                    activeColor={colors.brand}
+                    compact
+                    onChange={next => {
+                      setRateMode(next);
+                      setError(null);
+                    }}
+                  />
+                </View>
+              )}
               {rateHint && <Text style={styles.hint}>{rateHint}</Text>}
               <View style={styles.row}>
                 <View style={styles.colorColumn}>
@@ -361,6 +417,7 @@ const styles = themedStyles(() => ({
   form: { gap: 12 },
   row: { flexDirection: 'row', gap: 20 },
   half: { flex: 1 },
+  rateMode: { gap: 10 },
   label: { ...typography.labelOverline, color: colors.textSecondary },
   hint: { ...typography.caption, fontSize: 12, color: colors.textMuted, marginTop: -4 },
   colorColumn: { flex: 227, gap: 10 },

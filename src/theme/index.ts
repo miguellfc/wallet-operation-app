@@ -45,6 +45,8 @@ const darkPalette = {
   shadowCard: 'rgba(0, 0, 0, 0.1)',
   iconAccent: '#BAC3FF',
   textStrong: '#FFFFFF',
+  pending: '#9FF8DF',
+  pendingSoft: 'rgba(159, 248, 223, 0.15)',
 };
 
 export type Palette = Record<keyof typeof darkPalette, string>;
@@ -92,6 +94,8 @@ const lightPalette: Palette = {
   shadowCard: 'rgba(20, 26, 51, 0.06)',
   iconAccent: '#4A55C7',
   textStrong: '#141A33',
+  pending: '#0F766E',
+  pendingSoft: 'rgba(15, 118, 110, 0.12)',
 };
 
 const PALETTES: Record<ThemeName, Palette> = { dark: { ...darkPalette }, light: lightPalette };

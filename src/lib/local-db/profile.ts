@@ -1,3 +1,5 @@
+import type { SQLiteDatabase } from 'expo-sqlite';
+
 import type { Currency } from '@/features/currencies/currency-api';
 import { ApiError } from '@/lib/api';
 
@@ -5,6 +7,7 @@ import { getDatabase } from './database';
 import { DEFAULT_CATEGORIES } from './defaults';
 import { newId } from './ids';
 import { decimalsOf } from './money';
+import { runExclusive } from './queue';
 
 export type LocalProfile = { firstName: string; lastName: string; currency: Currency };
 
@@ -23,19 +26,27 @@ const toProfile = (row: ProfileRow): LocalProfile => ({
   currency: { code: row.currency_code, currency: row.currency_name, symbol: row.currency_symbol, type: row.currency_type },
 });
 
-export async function readProfile() {
-  const db = await getDatabase();
+export async function findProfile(db: SQLiteDatabase) {
   const row = await db.getFirstAsync<ProfileRow>(
     'SELECT first_name, last_name, currency_code, currency_name, currency_symbol, currency_type FROM profile WHERE id = 1',
   );
   return row ? toProfile(row) : null;
 }
 
+export async function profileOf(db: SQLiteDatabase) {
+  const profile = await findProfile(db);
+  if (!profile) throw new Error('LOCAL_PROFILE_MISSING');
+  return profile;
+}
+
+export async function readProfile() {
+  return findProfile(await getDatabase());
+}
+
 export async function createProfile({ firstName, lastName, currency }: LocalProfile) {
-  const db = await getDatabase();
   const now = new Date().toISOString();
   const currencyValues = [currency.code, currency.currency, currency.symbol, currency.type];
-  await db.withTransactionAsync(async () => {
+  await runExclusive(async db => {
     await db.runAsync(
       `INSERT INTO profile (id, first_name, last_name, currency_code, currency_name, currency_symbol, currency_type, created_at, updated_at)
        VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -43,8 +54,18 @@ export async function createProfile({ firstName, lastName, currency }: LocalProf
     );
     for (const category of DEFAULT_CATEGORIES) {
       await db.runAsync(
-        'INSERT INTO categories (id, name, type, color, system, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [newId(), category.name, category.type, category.color, category.system ? 1 : 0, now, now],
+        `INSERT INTO categories (id, name, type, color, icon, system, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          newId(),
+          category.name,
+          category.type,
+          category.color,
+          category.icon ?? null,
+          category.system ? 1 : 0,
+          now,
+          now,
+        ],
       );
     }
   });
@@ -57,20 +78,19 @@ export async function createProfile({ firstName, lastName, currency }: LocalProf
  * in one transaction.
  */
 export async function changeProfileCurrency(currency: Currency) {
-  const db = await getDatabase();
-  const profile = await requireProfile();
-  const from = profile.currency;
-  if (from.code === currency.code) throw new ApiError(400, 'CURRENCY_UNCHANGED');
+  return runExclusive(async db => {
+    const profile = await profileOf(db);
+    const from = profile.currency;
+    if (from.code === currency.code) throw new ApiError(400, 'CURRENCY_UNCHANGED');
 
-  const rate = await db.getFirstAsync<{ exchange_rate: number }>(
-    'SELECT exchange_rate FROM exchange_rates WHERE deleted = 0 AND target_currency = ? AND currency_code = ?',
-    [from.code, currency.code],
-  );
-  if (!rate) throw new ApiError(400, 'EXCHANGE_RATE_REQUIRED');
-  const factor = rate.exchange_rate;
-  const now = new Date().toISOString();
+    const rate = await db.getFirstAsync<{ exchange_rate: number }>(
+      'SELECT exchange_rate FROM exchange_rates WHERE deleted = 0 AND target_currency = ? AND currency_code = ?',
+      [from.code, currency.code],
+    );
+    if (!rate) throw new ApiError(400, 'EXCHANGE_RATE_REQUIRED');
+    const factor = rate.exchange_rate;
+    const now = new Date().toISOString();
 
-  await db.withTransactionAsync(async () => {
     await db.runAsync(
       `UPDATE operations
        SET amount_user_currency = ?,
@@ -100,12 +120,10 @@ export async function changeProfileCurrency(currency: Currency) {
        WHERE id = 1`,
       [currency.code, currency.currency, currency.symbol, currency.type, now],
     );
+    return { ...profile, currency };
   });
-  return { ...profile, currency };
 }
 
 export async function requireProfile() {
-  const profile = await readProfile();
-  if (!profile) throw new Error('LOCAL_PROFILE_MISSING');
-  return profile;
+  return profileOf(await getDatabase());
 }

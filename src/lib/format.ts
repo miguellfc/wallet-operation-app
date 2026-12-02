@@ -1,3 +1,5 @@
+import { CURRENCY_DECIMALS } from './currency-decimals';
+
 const MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 
 const full = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8 });
@@ -75,17 +77,18 @@ const CRYPTO_DECIMALS = 8;
 
 export function currencyDecimals(code: string, type?: string) {
   if (type === 'CRYPTO') return CRYPTO_DECIMALS;
-  try {
-    return new Intl.NumberFormat('en-US', { style: 'currency', currency: code }).resolvedOptions()
-      .maximumFractionDigits ?? 2;
-  } catch {
-    return 2;
-  }
+  return CURRENCY_DECIMALS[code] ?? 2;
 }
 
 export function roundTo(value: number, decimals: number) {
   const factor = 10 ** decimals;
   return Math.round((value + Number.EPSILON) * factor) / factor;
+}
+
+export function toPlainNumber(value: number, decimals: number) {
+  const fixed = value.toFixed(decimals);
+  const trimmed = fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed;
+  return trimmed === '-0' ? '0' : trimmed;
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');

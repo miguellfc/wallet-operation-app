@@ -10,6 +10,11 @@ type OperationWallet = { id: string; name: string; currency?: { code: string } }
 
 type CurrencyAmount = { currency: string; amount: number };
 
+export type FeeType = 'PERCENT' | 'FIXED';
+
+/** A transfer fee: `operation` is the expense that charges it, missing when a percentage rounds to 0. */
+export type OperationFee = { type: FeeType; value: number; operation?: string };
+
 export type Operation = {
   _id: string;
   type: OperationType;
@@ -19,6 +24,9 @@ export type Operation = {
   category?: { id: string; name: string; color?: string; icon?: string };
   wallets: { from?: OperationWallet; to?: OperationWallet };
   debt?: { id: string; action: 'OPENING' | 'PAYMENT' | 'INCREASE'; amount: number };
+  fee?: OperationFee;
+  feeOf?: string;
+  investment?: { id: string; action: 'CAPITAL' | 'RESULT'; payout?: string };
 };
 
 export type OperationsRange = { from: Date; to: Date };

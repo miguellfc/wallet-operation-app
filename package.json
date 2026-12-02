@@ -1,12 +1,13 @@
 {
   "name": "wallet-operation-app",
-  "version": "1.0.6",
+  "version": "1.9.8",
   "main": "expo-router/entry",
   "dependencies": {
     "@expo-google-fonts/montserrat": "^0.4.2",
     "@expo/ui": "~58.0.29",
     "dayjs": "^1.11.23",
     "expo": "~58.0.26",
+    "expo-blur": "~58.0.6",
     "expo-constants": "~58.0.16",
     "expo-contacts": "~58.0.11",
     "expo-crypto": "~58.0.8",

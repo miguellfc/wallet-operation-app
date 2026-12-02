@@ -137,11 +137,12 @@ export function HighlightList({ index, children }: { index: number; children: Re
 }
 
 type PeriodNavigatorProps = {
-  period: StatsPeriod;
+  /** Without `period` and `onPeriod` only the arrows and the label are shown (the calendar moves by month). */
+  period?: StatsPeriod;
   label: string;
   canNext: boolean;
   canPrevious?: boolean;
-  onPeriod: (period: StatsPeriod) => void;
+  onPeriod?: (period: StatsPeriod) => void;
   onPrevious: () => void;
   onNext: () => void;
 };
@@ -157,7 +158,7 @@ export function PeriodNavigator({
 }: PeriodNavigatorProps) {
   return (
     <>
-      <FilterChips options={PERIODS} value={period} onChange={onPeriod} />
+      {period && onPeriod && <FilterChips options={PERIODS} value={period} onChange={onPeriod} />}
       <View style={styles.navigator}>
         <Pressable
           accessibilityRole="button"

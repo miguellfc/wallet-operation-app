@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
 import type { Currency } from '@/features/currencies/currency-api';
+import { syncRates } from '@/lib/local-db/exchange-rates';
 import { changeProfileCurrency, createProfile, readProfile, type LocalProfile } from '@/lib/local-db/profile';
 
 const listeners = new Set<() => void>();
@@ -29,6 +30,9 @@ export async function saveLocalProfile(profile: LocalProfile) {
 export async function changeLocalCurrency(currency: Currency) {
   current = await changeProfileCurrency(currency);
   emit();
+  // AUTO rates were rebased like the rest; now they take the source value of
+  // the new pair, or go manual when their source can't price it.
+  await syncRates().catch(() => null);
   return current;
 }
 
